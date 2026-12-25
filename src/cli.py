@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import stat
 import sys
 from abc import ABC, abstractmethod
-from typing import ClassVar, Dict, Iterator, List, Optional, Sequence, Tuple, Type
+from typing import BinaryIO, ClassVar, Dict, Iterator, List, Optional, Sequence, Tuple, Type
 
 from .helpers import QRCode, QRErrorCorrection, Raster
 from .helpers.raster import RGB
@@ -113,6 +114,13 @@ class CLI:
     VERSIONS: ClassVar[Tuple[Type[CLIVersion], ...]] = (CLIVersion1,)
     FORMATS: ClassVar[Tuple[str, ...]] = ("svg", "png")
     LABEL_WIDTH: ClassVar[int] = 13
+    # No QR code holds more bytes (7089 digits); a line break may follow them.
+    MAX_TEXT: ClassVar[int] = 7089 + 2
+    # Pixels take 8 bytes at most; the rest is for the structure of the file.
+    MAX_FILE_SIZE: ClassVar[int] = Raster.MAX_PIXELS * 9
+    READ_SIZE: ClassVar[int] = 1 << 20
+    # Marks that change the direction of text, and separators of lines and paragraphs.
+    LAYOUT_CHARACTERS: ClassVar[str] = "\u061c\u200e\u200f\u2028\u2029\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
 
     @staticmethod
     def latest() -> Type[CLIVersion]:
@@ -158,8 +166,17 @@ class CLI:
 
     @staticmethod
     def printable(text: str) -> str:
-        """text with control characters escaped, so that a symbol cannot send any to the terminal."""
-        return "".join(f"\\x{ord(c):02x}" if ord(c) < 0x20 or 0x7F <= ord(c) < 0xA0 else c for c in text)
+        """text with the characters escaped that control the terminal, or the
+        lines and the order in which text is shown."""
+        out = []
+        for c in text:
+            if ord(c) < 0x20 or 0x7F <= ord(c) < 0xA0:
+                out.append(f"\\x{ord(c):02x}")
+            elif c in CLI.LAYOUT_CHARACTERS:
+                out.append(f"\\u{ord(c):04x}")
+            else:
+                out.append(c)
+        return "".join(out)
 
     @staticmethod
     def add_spec_argument(parser: argparse.ArgumentParser) -> None:
@@ -204,16 +221,81 @@ class CLI:
         return parser, options
 
     @staticmethod
-    def standard_input() -> bytes:
+    def standard_input() -> BinaryIO:
         if sys.stdin is None:
             raise ValueError("standard input is closed")
-        return sys.stdin.buffer.read()
+        return sys.stdin.buffer
 
     @staticmethod
     def write(data: bytes) -> None:
         if sys.stdout is None:
             raise ValueError("standard output is closed")
         sys.stdout.buffer.write(data)
+
+    @staticmethod
+    def report(message: str) -> None:
+        """Prints a message to standard error, or nowhere if that is closed.
+
+        print would write to standard output then, into the image.
+        """
+        if sys.stderr is not None:
+            print(f"rcqr: {message}", file=sys.stderr)
+
+    @staticmethod
+    def write_file(name: str, data: bytes) -> None:
+        """Writes a file, or replaces it as a whole, so that the old one is left as it was if that fails.
+
+        Only in a folder without write permission is it overwritten in place.
+        """
+        mode: Optional[int] = None
+        try:
+            status = os.stat(name)
+        except FileNotFoundError:
+            pass
+        else:
+            # A device or a pipe has no content that could be lost.
+            if not stat.S_ISREG(status.st_mode):
+                return CLI.overwrite_file(name, data)
+            # Opened without a change, to see whether it may be written.
+            os.close(os.open(name, os.O_WRONLY))
+            mode = stat.S_IMODE(status.st_mode)
+        # The file that a symbolic link leads to is replaced, not the link.
+        target = os.path.realpath(name)
+        try:
+            temporary, output = CLI.temporary_file(os.path.dirname(target))
+        except (PermissionError, FileNotFoundError):
+            # /dev/fd, where /dev/stdout can lead, has files but takes none.
+            if mode is None:
+                raise
+            return CLI.overwrite_file(name, data)
+        try:
+            with output:
+                # Before there is anything in it that others may not read.
+                if mode is not None:
+                    os.chmod(temporary, mode)
+                output.write(data)
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(temporary, target)
+        except BaseException:
+            os.remove(temporary)
+            raise
+
+    @staticmethod
+    def overwrite_file(name: str, data: bytes) -> None:
+        with open(name, "wb") as file:
+            file.write(data)
+
+    @staticmethod
+    def temporary_file(folder: str) -> Tuple[str, BinaryIO]:
+        """A new file in folder, with the usual permissions."""
+        number = 0
+        while True:
+            name = os.path.join(folder, f".rcqr-{os.getpid()}-{number}.tmp")
+            try:
+                return name, open(name, "xb")
+            except FileExistsError:
+                number += 1
 
     @staticmethod
     def format_of(args: argparse.Namespace) -> str:
@@ -240,20 +322,24 @@ class CLI:
         text = args.text
         if text == "-":
             try:
-                text = CLI.standard_input().decode("utf-8")
+                data = CLI.standard_input().read(CLI.MAX_TEXT + 1)
+                if len(data) > CLI.MAX_TEXT:
+                    raise ValueError("Data does not fit in the symbol")
+                text = data.decode("utf-8")
             except UnicodeDecodeError:
                 raise ValueError("standard input is not UTF-8") from None
+            except OSError:
+                raise ValueError("cannot read standard input") from None
             if text.endswith("\n"):
                 text = text[:-2] if text.endswith("\r\n") else text[:-1]
         image, warning = CLI.version(args.spec).generate(args, text, CLI.format_of(args))
         if warning is not None:
-            print(f"rcqr: warning: {warning}", file=sys.stderr)
+            CLI.report(f"warning: {warning}")
         if args.output is None:
             CLI.write(image)
             return 0
         try:
-            with open(args.output, "wb") as file:
-                file.write(image)
+            CLI.write_file(args.output, image)
         except OSError:
             raise ValueError(f"{args.output}: cannot write the file") from None
         return 0
@@ -264,17 +350,34 @@ class CLI:
         for name in files or ["-"]:
             try:
                 if name == "-":
-                    data = CLI.standard_input()
+                    raster = CLI.read_raster(CLI.standard_input())
                 else:
                     with open(name, "rb") as file:
-                        data = file.read()
-                yield name, Raster.from_png(data)
+                        raster = CLI.read_raster(file)
             except OSError:
-                print(f"rcqr: {name}: cannot read the file", file=sys.stderr)
+                CLI.report(f"{name}: cannot read the file")
                 yield name, None
             except ValueError as e:
-                print(f"rcqr: {name}: {e}", file=sys.stderr)
+                CLI.report(f"{name}: {e}")
                 yield name, None
+            else:
+                yield name, raster
+
+    @staticmethod
+    def read_raster(file: BinaryIO) -> Raster:
+        """The PNG image in a file, of which no more is read than needed to refuse it."""
+        data = file.read(len(Raster.PNG_SIGNATURE))
+        if data == Raster.PNG_SIGNATURE:
+            # In parts, as reading reserves memory for all that is asked for.
+            parts = [data]
+            size = len(data)
+            while parts[-1]:
+                if size > CLI.MAX_FILE_SIZE:
+                    raise ValueError("image is too large")
+                parts.append(file.read(CLI.READ_SIZE))
+                size += len(parts[-1])
+            data = b"".join(parts)
+        return Raster.from_png(data)
 
     @staticmethod
     def read(args: argparse.Namespace) -> int:
@@ -287,7 +390,7 @@ class CLI:
             try:
                 text = version.read(raster)
             except ValueError as e:
-                print(f"rcqr: {name}: {e}", file=sys.stderr)
+                CLI.report(f"{name}: {e}")
                 status = 1
                 continue
             CLI.write(text.encode("utf-8") + b"\n")
@@ -306,7 +409,7 @@ class CLI:
             try:
                 lines = [("Version", str(version.VERSION))] + version.describe(raster)
             except ValueError as e:
-                print(f"rcqr: {name}: {e}", file=sys.stderr)
+                CLI.report(f"{name}: {e}")
                 status = 1
                 continue
             for label, value in lines:
@@ -327,15 +430,20 @@ class CLI:
             if sys.stdout is not None:
                 sys.stdout.flush()
         except ValueError as e:
-            print(f"rcqr: {e}", file=sys.stderr)
+            CLI.report(str(e))
             code = 1
-        except BrokenPipeError:
+        except OSError as e:
             # As the Python documentation (signal module, "Note on SIGPIPE")
             # advises: send the rest of the output nowhere, so that the flush
             # at exit does not fail again. Either stream may be the closed one.
             devnull = os.open(os.devnull, os.O_WRONLY)
-            for stream in (sys.stdout, sys.stderr):
-                os.dup2(devnull, stream.fileno())
+            if sys.stdout is not None:
+                os.dup2(devnull, sys.stdout.fileno())
+            if isinstance(e, BrokenPipeError):
+                if sys.stderr is not None:
+                    os.dup2(devnull, sys.stderr.fileno())
+            else:
+                CLI.report("cannot write the output")
             os.close(devnull)
             code = 1
         sys.exit(code)

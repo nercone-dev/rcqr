@@ -1,7 +1,9 @@
 """RCQR version 1, against spec/v1.md."""
 
+import math
 import random
 import re
+import time
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 from typing import Dict, Iterator, List, Set, Tuple
@@ -286,3 +288,65 @@ def test_invalid_arguments_are_rejected() -> None:
                  lambda: QRLocator(symbol.to_raster(1), False, 1.0)):
         with pytest.raises(ValueError):
             call()
+
+def shrunk(raster: Raster, side: int) -> Raster:
+    """raster shrunk to side pixels, each the mean of the area it covers."""
+    scale = raster.width / side
+    shares = []
+    for place in range(side):
+        start, end = place * scale, (place + 1) * scale
+        pixels = range(int(start), min(raster.width, math.ceil(end)))
+        shares.append([(pixel, (min(pixel + 1, end) - max(pixel, start)) / scale) for pixel in pixels])
+    # First every row, then every column.
+    rows = [[[sum(raster.pixel(x, y)[i] * share for x, share in shares[place]) for i in range(3)] for place in range(side)]
+            for y in range(raster.height)]
+    return Raster(side, side, bytes(int(sum(rows[y][x][i] * share for y, share in shares[place]) + 0.5)
+                                    for place in range(side) for x in range(side) for i in range(3)))
+
+def covered(raster: Raster, module: int, row: int, column: int, width: int) -> Raster:
+    """raster with 7 rows of width modules in one color, counted from the top left of the symbol."""
+    data = bytearray(raster.data)
+    for y in range((row + 4) * module, (row + 11) * module):
+        start = (y * raster.width + (column + 4) * module) * 3
+        data[start:start + width * module * 3] = bytes((40, 45, 42)) * (width * module)
+    return Raster(raster.width, raster.height, bytes(data))
+
+@pytest.mark.parametrize("palette", [RCQR1Palette.DARK, RCQR1Palette.LIGHT])
+@pytest.mark.parametrize("text", ["small", "https://nercone.dev/"])
+def test_small_modules_are_read(palette: RCQR1Palette, text: str) -> None:
+    symbol = RCQR1.from_text(text, palette)
+    for module in (1.5, 1.8, 2.3):
+        side = round((symbol.code.size + 8) * module)
+        assert RCQR1.read(shrunk(symbol.to_raster(4), side)).text == text
+
+@pytest.mark.parametrize("palette", [RCQR1Palette.DARK, RCQR1Palette.LIGHT])
+@pytest.mark.parametrize("text", ["covered", "https://nercone.dev/", "https://nercone.dev/" * 6])
+def test_one_finder_pattern_may_be_covered(palette: RCQR1Palette, text: str) -> None:
+    symbol = RCQR1.from_text(text, palette)
+    far = symbol.code.size - 7
+    for row, column in ((0, 0), (0, far), (far, 0)):
+        for width in (2, 7):
+            reading = RCQR1.read(covered(symbol.to_raster(6), 6, row, column, width))
+            assert reading.text == text and reading.code == symbol.code
+
+def test_small_and_covered() -> None:
+    symbol = RCQR1.from_text("https://nercone.dev/")
+    image = covered(symbol.to_raster(8), 8, symbol.code.size - 7, 0, 2)
+    assert RCQR1.read(shrunk(image, round((symbol.code.size + 8) * 1.6))).text == "https://nercone.dev/"
+
+def test_images_that_show_no_symbol_are_refused_soon() -> None:
+    start = time.perf_counter()
+    with pytest.raises(ValueError):
+        RCQR1.read(Raster(1, 1 << 23, b"\xff" * (3 << 23)))
+    # Two finder patterns far apart, with a timing pattern between them.
+    width = 2001
+    finder = [[max(abs(x - 3), abs(y - 3)) in (0, 1, 3) for x in range(8)] for y in range(7)]
+    rows = [[False] * width for _ in range(40)]
+    for y, row in enumerate(finder):
+        rows[y + 8][:8] = row
+        rows[y + 8][-8:] = row[::-1]
+    rows[14][8:-8] = [x % 2 == 0 for x in range(8, width - 8)]
+    with pytest.raises(ValueError):
+        RCQR1.read(Raster(width, 40, b"".join(b"\0\0\0" if dark else b"\xff\xff\xff" for row in rows for dark in row)))
+    # It took minutes when the search grew with the distance.
+    assert time.perf_counter() - start < 20

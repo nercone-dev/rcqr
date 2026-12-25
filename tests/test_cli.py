@@ -1,9 +1,12 @@
 """The command line tool, run as a process."""
 
+import os
 import subprocess
 import sys
 from pathlib import Path
 from typing import List, Tuple
+
+import pytest
 
 from rcqr import RCQR1, QRSegment, Raster, RCQR1Palette
 
@@ -47,6 +50,10 @@ def test_inspect(tmp_path: Path) -> None:
     assert err == f"rcqr: {tmp_path / 'missing'}: cannot read the file\n"
     assert rcqr(["i"], path.read_bytes())[1].decode() == INSPECTED
 
+def test_inspect_escapes_characters_that_change_the_layout() -> None:
+    png = RCQR1.from_text("a\u202eb\u2028c\u2066").to_raster().to_png()
+    assert rcqr(["inspect"], png)[1].endswith(b"Text:        a\\u202eb\\u2028c\\u2066\n")
+
 def test_inspect_escapes_control_characters() -> None:
     png = RCQR1.from_text("a\x1b[31m\u009b").to_raster().to_png()
     assert rcqr(["inspect"], png)[1].endswith(b"Text:        a\\x1b[31m\\x9b\n")
@@ -71,3 +78,36 @@ def test_failures_exit_with_1(tmp_path: Path) -> None:
             (["r"], blank, "rcqr: -: No symbol found\n"),
             (["g", "a", "-o", str(tmp_path)], b"", f"rcqr: {tmp_path}: cannot write the file\n")):
         assert rcqr(args, stdin) == (1, b"", message)
+
+def test_too_long_input_is_refused() -> None:
+    assert rcqr(["g", "-e", "L"], b"1" * 7089 + b"\r\n")[0] == 0
+    for text in (b"1" * 7090, b"\0" * 1000000):
+        assert rcqr(["g", "-e", "L"], text) == (1, b"", "rcqr: Data does not fit in the symbol\n")
+
+def test_files_are_replaced_as_a_whole(tmp_path: Path) -> None:
+    path = tmp_path / "a.svg"
+    for text in ("first", "second"):
+        assert rcqr(["g", text, "-o", str(path)])[0] == 0
+        assert path.read_text() == RCQR1.from_text(text).to_svg()
+        assert os.listdir(tmp_path) == ["a.svg"]
+
+@pytest.mark.skipif(os.name != "posix", reason="needs POSIX permissions, links and limits")
+def test_replaced_files_keep_what_they_are(tmp_path: Path) -> None:
+    path, link = tmp_path / "a.svg", tmp_path / "b.svg"
+    path.write_text("old")
+    path.chmod(0o640)
+    link.symlink_to(path)
+    assert rcqr(["g", "a", "-o", str(link)])[0] == 0
+    assert link.is_symlink() and path.read_text() == RCQR1.from_text("a").to_svg()
+    assert path.stat().st_mode & 0o777 == 0o640
+    # Files are limited to one block of 512 or 1024 bytes, so that writing fails in the middle.
+    command = f'trap "" XFSZ; ulimit -f 1; exec "{sys.executable}" -m rcqr g "$1" -o "$2"'
+    before = path.read_text()
+    result = subprocess.run(["sh", "-c", command, "sh", "b" * 500, str(path)], stderr=subprocess.PIPE)
+    assert (result.returncode, result.stderr.decode()) == (1, f"rcqr: {path}: cannot write the file\n")
+    assert path.read_text() == before and sorted(os.listdir(tmp_path)) == ["a.svg", "b.svg"]
+
+@pytest.mark.skipif(os.name != "posix", reason="needs a POSIX shell")
+def test_messages_stay_out_of_the_image() -> None:
+    result = subprocess.run(["sh", "-c", f'exec "{sys.executable}" -m rcqr g a -p vivid 2>&-'], stdout=subprocess.PIPE)
+    assert result.returncode == 0 and result.stdout.decode() == RCQR1.from_text("a", RCQR1Palette.VIVID).to_svg()

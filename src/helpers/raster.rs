@@ -1,6 +1,7 @@
 use std::io::Cursor;
 
 use crate::error::Error;
+use crate::helpers::Luma;
 
 /// Red, green and blue, 0 to 255 each.
 pub type RGB = [u8; 3];
@@ -57,6 +58,16 @@ impl Raster {
         ((299 * r + 587 * g + 114 * b + 500) / 1000) as u8
     }
 
+    /// The luma of every pixel.
+    pub fn to_luma(&self) -> Luma {
+        let data = self
+            .data
+            .chunks_exact(3)
+            .map(|pixel| Self::luma([pixel[0], pixel[1], pixel[2]]))
+            .collect();
+        Luma::new(self.width, self.height, data)
+    }
+
     pub fn to_png(&self) -> Result<Vec<u8>, Error> {
         let (width, height) = (u32::try_from(self.width), u32::try_from(self.height));
         let (Ok(width), Ok(height)) = (width, height) else {
@@ -100,6 +111,9 @@ impl Raster {
         options.set_ignore_checksums(false);
         options.set_skip_ancillary_crc_failures(false);
         let mut decoder = png::Decoder::new_with_options(Cursor::new(png), options);
+        // Neither changes the pixels, and both can be compressed to a fraction of their size.
+        decoder.set_ignore_text_chunk(true);
+        decoder.set_ignore_iccp_chunk(true);
         decoder.set_limits(limits);
         decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
         let header = decoder.read_header_info().map_err(|_| Error::InvalidPNG)?;
@@ -109,6 +123,15 @@ impl Raster {
             return Err(Error::ImageTooLarge);
         }
         let mut reader = decoder.read_info().map_err(|_| Error::InvalidPNG)?;
+        // The decoder relies on a palette of whole colors, and on no more alpha values than colors.
+        let info = reader.info();
+        if info.color_type == png::ColorType::Indexed {
+            let palette = info.palette.as_ref().map_or(0, |palette| palette.len());
+            let alphas = info.trns.as_ref().map_or(0, |alphas| alphas.len());
+            if palette % 3 != 0 || alphas > palette / 3 {
+                return Err(Error::InvalidPNG);
+            }
+        }
         let size = reader.output_buffer_size().ok_or(Error::ImageTooLarge)?;
         let mut samples = vec![0; size];
         let info = reader

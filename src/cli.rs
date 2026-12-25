@@ -1,6 +1,7 @@
 use std::ffi::OsString;
-use std::io::{self, Read, Write};
-use std::path::PathBuf;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind as IOErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
 
 use clap::builder::{PossibleValuesParser, RangedU64ValueParser};
 use clap::error::ErrorKind;
@@ -243,6 +244,10 @@ impl CLI {
     pub const LEVELS: [QRErrorCorrection; 4] = QRErrorCorrection::ALL;
     pub const LABEL_WIDTH: usize = 13;
     pub const MAX_NUMBER: u64 = 999_999_999;
+    /// No QR code holds more bytes (7089 digits); a line break may follow them.
+    pub const MAX_TEXT: usize = 7089 + 2;
+    /// Pixels take 8 bytes at most; the rest is for the structure of the file.
+    pub const MAX_FILE_SIZE: usize = Raster::MAX_PIXELS * 9;
 
     pub fn latest() -> &'static dyn CLIVersion {
         Self::VERSIONS[Self::VERSIONS.len() - 1]
@@ -284,17 +289,112 @@ impl CLI {
         Ok([r, g, b])
     }
 
-    /// `text` with control characters escaped, so that a symbol cannot send any to the terminal.
+    /// `text` with the characters escaped that control the terminal, or the
+    /// lines and the order in which text is shown.
     pub fn printable(text: &str) -> String {
         let mut out = String::with_capacity(text.len());
         for c in text.chars() {
             if c.is_control() {
                 out.push_str(&format!("\\x{:02x}", u32::from(c)));
+            } else if matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            {
+                // Marks that change the direction of text, and separators of lines and paragraphs.
+                out.push_str(&format!("\\u{:04x}", u32::from(c)));
             } else {
                 out.push(c);
             }
         }
         out
+    }
+
+    /// Writes a file, or replaces it as a whole, so that the old one is left
+    /// as it was if that fails.
+    ///
+    /// Only in a folder without write permission is it overwritten in place.
+    pub fn write_file(path: &Path, data: &[u8]) -> io::Result<()> {
+        let old = match fs::metadata(path) {
+            // A device or a pipe has no content that could be lost.
+            Ok(metadata) if !metadata.is_file() => return fs::write(path, data),
+            Ok(metadata) => {
+                // Opened without a change, to see whether it may be written.
+                OpenOptions::new().write(true).open(path)?;
+                Some(metadata)
+            }
+            Err(e) if e.kind() == IOErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        // The file that a symbolic link leads to is replaced, not the link.
+        let target = match &old {
+            Some(_) => path.canonicalize()?,
+            // Of a link that leads nowhere, the place is not known.
+            None if path.is_symlink() => return fs::write(path, data),
+            None => path.to_owned(),
+        };
+        let folder = match target.parent() {
+            Some(folder) if !folder.as_os_str().is_empty() => folder,
+            _ => Path::new("."),
+        };
+        let (temporary, mut file) = match Self::temporary_file(folder) {
+            Ok(result) => result,
+            // /dev/fd, where /dev/stdout can lead, has files but takes none.
+            Err(e)
+                if old.is_some()
+                    && matches!(
+                        e.kind(),
+                        IOErrorKind::PermissionDenied | IOErrorKind::NotFound
+                    ) =>
+            {
+                return fs::write(path, data);
+            }
+            Err(e) => return Err(e),
+        };
+        // The permissions come before there is anything in it that others may not read.
+        let written = match &old {
+            Some(metadata) => fs::set_permissions(&temporary, metadata.permissions()),
+            None => Ok(()),
+        };
+        let written = written
+            .and_then(|()| file.write_all(data))
+            .and_then(|()| file.sync_all());
+        // Some systems do not rename a file that is open.
+        drop(file);
+        let result = written.and_then(|()| fs::rename(&temporary, &target));
+        if result.is_err() {
+            // The first problem is the one to report.
+            let _ = fs::remove_file(&temporary);
+        }
+        result
+    }
+
+    /// A new file in `folder`, with the usual permissions.
+    fn temporary_file(folder: &Path) -> io::Result<(PathBuf, File)> {
+        let mut number = 0;
+        loop {
+            let path = folder.join(format!(".rcqr-{}-{number}.tmp", std::process::id()));
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(file) => return Ok((path, file)),
+                Err(e) if e.kind() == IOErrorKind::AlreadyExists => number += 1,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
+    /// The PNG image in `file`, of which no more is read than needed to refuse it.
+    pub fn read_raster(file: &mut impl Read) -> Result<Raster, String> {
+        let read = |file: &mut dyn Read, limit: usize, data: &mut Vec<u8>| {
+            // No more than MAX_FILE_SIZE, which fits in 64 bits.
+            let result = file.take(limit as u64).read_to_end(data);
+            result.map_err(|_| "cannot read the file".to_owned())
+        };
+        let mut data = Vec::new();
+        read(file, Raster::PNG_SIGNATURE.len(), &mut data)?;
+        if data == Raster::PNG_SIGNATURE {
+            read(file, Self::MAX_FILE_SIZE, &mut data)?;
+        }
+        if data.len() > Self::MAX_FILE_SIZE {
+            return Err(Error::ImageTooLarge.to_string());
+        }
+        Raster::from_png(&data).map_err(|e| e.to_string())
     }
 
     /// Why the generate options do not fit together, or `None` if they do.
@@ -319,7 +419,16 @@ impl CLI {
         let input;
         let text = if args.text == "-" {
             let mut data = Vec::new();
-            stdin.read_to_end(&mut data)?;
+            // One more than fits, to see that there is more.
+            let limit = Self::MAX_TEXT as u64 + 1;
+            if stdin.take(limit).read_to_end(&mut data).is_err() {
+                writeln!(err, "rcqr: cannot read standard input")?;
+                return Ok(1);
+            }
+            if data.len() > Self::MAX_TEXT {
+                writeln!(err, "rcqr: {}", Error::Capacity)?;
+                return Ok(1);
+            }
             let Ok(data) = String::from_utf8(data) else {
                 writeln!(err, "rcqr: standard input is not UTF-8")?;
                 return Ok(1);
@@ -345,7 +454,7 @@ impl CLI {
         match &args.output {
             None => out.write_all(&image)?,
             Some(path) => {
-                if std::fs::write(path, &image).is_err() {
+                if Self::write_file(path, &image).is_err() {
                     writeln!(err, "rcqr: {}: cannot write the file", path.display())?;
                     return Ok(1);
                 }
@@ -375,18 +484,14 @@ impl CLI {
             if separate && i > 0 {
                 writeln!(out)?;
             }
-            let data = if path.as_os_str() == "-" {
-                let mut data = Vec::new();
-                stdin.read_to_end(&mut data).map(|_| data)
+            let raster = if path.as_os_str() == "-" {
+                Self::read_raster(stdin)
             } else {
-                std::fs::read(path)
+                File::open(path)
+                    .map_err(|_| "cannot read the file".to_owned())
+                    .and_then(|mut file| Self::read_raster(&mut file))
             };
-            let result = match &data {
-                Ok(data) => Raster::from_png(data)
-                    .and_then(|raster| each(&raster))
-                    .map_err(|e| e.to_string()),
-                Err(_) => Err("cannot read the file".to_owned()),
-            };
+            let result = raster.and_then(|raster| each(&raster).map_err(|e| e.to_string()));
             match result {
                 Ok(text) => writeln!(out, "{text}")?,
                 Err(problem) => {
@@ -469,7 +574,14 @@ impl CLI {
                 })
             }
         };
-        // A closed pipe or an unwritable stream is a failure, but not worth a message.
-        result.unwrap_or(1)
+        result
+            .and_then(|status| out.flush().map(|()| status))
+            .unwrap_or_else(|e| {
+                // The reader of a closed pipe does not want more, but any other failure is news.
+                if e.kind() != IOErrorKind::BrokenPipe {
+                    let _ = writeln!(err, "rcqr: cannot write the output");
+                }
+                1
+            })
     }
 }

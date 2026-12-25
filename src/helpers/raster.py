@@ -1,6 +1,9 @@
 import struct
 import zlib
-from typing import ClassVar, Dict, List, Optional, Tuple
+from itertools import accumulate
+from typing import Callable, ClassVar, Dict, List, Optional, Sequence, Tuple
+
+from .luma import Luma
 
 RGB = Tuple[int, int, int]
 
@@ -38,6 +41,13 @@ class Raster:
     def luma(color: RGB) -> int:
         """Rec. 601 luma of a color, 0 to 255."""
         return (299 * color[0] + 587 * color[1] + 114 * color[2] + 500) // 1000
+
+    def to_luma(self) -> Luma:
+        """The luma of every pixel."""
+        red, green, blue = ([weight * value for value in range(256)] for weight in (299, 587, 114))
+        data = self.data
+        return Luma(self.width, self.height, bytes([
+            (red[r] + green[g] + blue[b] + 500) // 1000 for r, g, b in zip(data[::3], data[1::3], data[2::3])]))
 
     def to_png(self) -> bytes:
         stride = self.width * 3
@@ -116,6 +126,7 @@ class Raster:
         if len(raw) != size:
             raise ValueError("invalid PNG image")
 
+        planes = cls.png_planes(kind, depth, palette, transparency)
         out = bytearray(width * height * 3)
         unit = max(1, channels * depth // 8)
         position = 0
@@ -125,15 +136,12 @@ class Raster:
                 row = cls.png_unfilter(raw[position], bytearray(raw[position + 1:position + 1 + stride]), previous, unit)
                 position += stride + 1
                 previous = row
-                start = (y0 + line * dy) * width
+                start = ((y0 + line * dy) * width + x0) * 3
                 if kind == 2 and depth == 8 and dx == 1 and transparency is None:
-                    out[start * 3:(start + width) * 3] = row
+                    out[start:start + width * 3] = row
                     continue
-                samples = cls.png_samples(row, columns * channels, depth)
-                for column in range(columns):
-                    pixel = samples[column * channels:(column + 1) * channels]
-                    i = (start + x0 + column * dx) * 3
-                    out[i:i + 3] = bytes(cls.png_color(pixel, kind, depth, palette, transparency))
+                for channel, values in enumerate(planes(row, columns)):
+                    out[start + channel:start + (columns - 1) * dx * 3 + 3:dx * 3] = values
         return cls(width, height, bytes(out))
 
     @classmethod
@@ -159,58 +167,90 @@ class Raster:
     @staticmethod
     def png_unfilter(kind: int, row: bytearray, previous: bytes, unit: int) -> bytes:
         if kind == 0:
-            pass
-        elif kind == 1:
-            for i in range(unit, len(row)):
-                row[i] = (row[i] + row[i - unit]) & 255
-        elif kind == 2:
-            for i in range(len(row)):
-                row[i] = (row[i] + previous[i]) & 255
-        elif kind == 3:
-            for i in range(len(row)):
-                left = row[i - unit] if i >= unit else 0
-                row[i] = (row[i] + (left + previous[i]) // 2) & 255
-        elif kind == 4:
-            for i in range(len(row)):
-                left, corner = (row[i - unit], previous[i - unit]) if i >= unit else (0, 0)
-                up = previous[i]
-                estimate = left + up - corner
-                a, b, c = abs(estimate - left), abs(estimate - up), abs(estimate - corner)
-                row[i] = (row[i] + (left if a <= b and a <= c else up if b <= c else corner)) & 255
-        else:
+            return bytes(row)
+        if kind == 1:
+            for i in range(min(unit, len(row))):
+                row[i::unit] = bytes([value & 255 for value in accumulate(row[i::unit])])
+            return bytes(row)
+        if kind == 2:
+            return bytes([(value + up) & 255 for value, up in zip(row, previous)])
+        if kind not in (3, 4):
             raise ValueError("invalid PNG image")
+        for i in range(min(unit, len(row))):
+            left = corner = 0
+            values = []
+            for value, up in zip(row[i::unit], previous[i::unit]):
+                if kind == 3:
+                    left = (value + (left + up) // 2) & 255
+                else:
+                    a, b = up - corner, left - corner
+                    c = abs(a + b)
+                    a, b = abs(a), abs(b)
+                    left = (value + (left if a <= b and a <= c else up if b <= c else corner)) & 255
+                    corner = up
+                values.append(left)
+            row[i::unit] = bytes(values)
         return bytes(row)
 
-    @staticmethod
-    def png_samples(row: bytes, count: int, depth: int) -> List[int]:
-        if depth == 8:
-            return list(row)
-        if depth == 16:
-            return [row[i * 2] << 8 | row[i * 2 + 1] for i in range(count)]
-        mask = (1 << depth) - 1
-        return [row[i * depth // 8] >> (8 - depth - i * depth % 8) & mask for i in range(count)]
+    @classmethod
+    def png_planes(cls, kind: int, depth: int, palette: Sequence[RGB],
+                   transparency: Optional[bytes]) -> Callable[[bytes, int], Sequence[bytes]]:
+        """A function that turns an unfiltered row and its number of pixels
+        into the red, the green and the blue values of the row."""
+        channels = cls.PNG_CHANNELS[kind]
+        key: Tuple[int, ...] = ()
+        if kind in (0, 2) and transparency is not None:
+            if len(transparency) != channels * 2:
+                raise ValueError("invalid PNG image")
+            # Only the bits of the depth count.
+            key = tuple(value & (1 << depth) - 1 for value in struct.unpack(f">{channels}H", transparency))
+        if depth < 8:
+            # The samples in each value of a byte.
+            shifts = range(8 - depth, -1, -depth)
+            unpacked = [bytes(byte >> shift & (1 << depth) - 1 for shift in shifts) for byte in range(256)]
+
+        if kind == 3:
+            alphas = [255] * len(palette)
+            alphas[:len(transparency or b"")] = transparency or b""
+            blended = [[cls.png_blend(value, alpha) for value in color] for color, alpha in zip(palette, alphas)]
+            tables = [bytes(color[i] for color in blended).ljust(256, b"\0") for i in range(3)]
+        elif channels == 1 and depth <= 8:
+            # A transparent sample shows the white behind it.
+            grays = bytes(255 if key == (value,) else value * 255 // ((1 << depth) - 1) for value in range(1 << depth))
+            tables = [grays.ljust(256, b"\0")] * 3
+        else:
+            tables = []
+
+        def planes(row: bytes, columns: int) -> Sequence[bytes]:
+            if depth < 8:
+                row = b"".join([unpacked[byte] for byte in row])[:columns]
+            if tables:
+                if kind == 3 and max(row) >= len(palette):
+                    raise ValueError("invalid PNG image")
+                return [row.translate(table) for table in tables]
+            clear: Sequence[int] = ()
+            if key:
+                samples = struct.unpack(f">{len(row) // 2}H", row) if depth == 16 else tuple(row)
+                clear = [i for i, pixel in enumerate(zip(*[iter(samples)] * channels)) if pixel == key]
+            if depth == 16:
+                row = row[::2]
+            colors = [row[i::channels] for i in range(channels)]
+            if kind in (4, 6):
+                alphas = colors.pop()
+                if alphas.count(255) != columns:
+                    colors = [bytes([(value * alpha + 255 * (255 - alpha) + 127) // 255
+                                     for value, alpha in zip(color, alphas)]) for color in colors]
+            if clear:
+                changed = [bytearray(color) for color in colors]
+                for color in changed:
+                    for i in clear:
+                        color[i] = 255
+                colors = [bytes(color) for color in changed]
+            return colors * 3 if len(colors) == 1 else colors
+
+        return planes
 
     @staticmethod
-    def png_color(pixel: List[int], kind: int, depth: int, palette: List[RGB], transparency: Optional[bytes]) -> RGB:
-        alpha = 255
-        if kind == 3:
-            if pixel[0] >= len(palette):
-                raise ValueError("invalid PNG image")
-            color = palette[pixel[0]]
-            if transparency is not None and pixel[0] < len(transparency):
-                alpha = transparency[pixel[0]]
-        else:
-            if kind in (0, 2) and transparency is not None:
-                if len(transparency) != len(pixel) * 2:
-                    raise ValueError("invalid PNG image")
-                mask = (1 << depth) - 1
-                if [value & mask for value in struct.unpack(f">{len(pixel)}H", transparency)] == pixel:
-                    alpha = 0
-            scaled = [s >> 8 if depth == 16 else s * 255 // ((1 << depth) - 1) for s in pixel]
-            if kind in (4, 6):
-                alpha = scaled.pop()
-            color = (scaled[0], scaled[0], scaled[0]) if len(scaled) == 1 else (scaled[0], scaled[1], scaled[2])
-        if alpha == 255:
-            return color
-        r, g, b = ((c * alpha + 255 * (255 - alpha) + 127) // 255 for c in color)
-        return r, g, b
+    def png_blend(value: int, alpha: int) -> int:
+        """A value on white."""
+        return (value * alpha + 255 * (255 - alpha) + 127) // 255

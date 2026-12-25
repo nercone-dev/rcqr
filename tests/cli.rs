@@ -124,6 +124,75 @@ fn inspect_escapes_control_characters() {
 }
 
 #[test]
+fn inspect_escapes_characters_that_change_the_layout() {
+    let output = rcqr(&["inspect"], &png("a\u{202e}b\u{2028}c\u{2066}", None));
+    assert!(text(&output.stdout).ends_with("Text:        a\\u202eb\\u2028c\\u2066\n"));
+}
+
+#[test]
+fn too_long_input_is_refused() {
+    let digits = [&[b'1'; 7089][..], b"\r\n"].concat();
+    assert_eq!(rcqr(&["g", "-e", "L"], &digits).status.code(), Some(0));
+    for input in [vec![b'1'; 7090], vec![0; 1_000_000]] {
+        let output = rcqr(&["g", "-e", "L"], &input);
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(
+            text(&output.stderr),
+            "rcqr: Data does not fit in the symbol\n"
+        );
+    }
+}
+
+#[test]
+fn files_are_replaced_as_a_whole() {
+    let folder = file("replaced");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.join("a.svg");
+    for content in ["first", "second"] {
+        let output = rcqr(&["g", content, "-o", path.to_str().unwrap()], b"");
+        assert_eq!(output.status.code(), Some(0));
+        let expected = RCQR1::from_text(content).unwrap().to_svg(4);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), expected);
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn replaced_files_keep_what_they_are() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let folder = file("kept");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir(&folder).unwrap();
+    let (path, link) = (folder.join("a.svg"), folder.join("b.svg"));
+    std::fs::write(&path, "old").unwrap();
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o640)).unwrap();
+    symlink(&path, &link).unwrap();
+    let output = rcqr(&["g", "a", "-o", link.to_str().unwrap()], b"");
+    assert_eq!(output.status.code(), Some(0));
+    assert!(link.is_symlink());
+    let before = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(before, RCQR1::from_text("a").unwrap().to_svg(4));
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o640);
+    // Files are limited to one block of 512 or 1024 bytes, so that writing fails in the middle.
+    let output = Command::new("sh")
+        .args([
+            "-c",
+            r#"trap "" XFSZ; ulimit -f 1; exec "$0" g "$1" -o "$2""#,
+        ])
+        .args([env!("CARGO_BIN_EXE_rcqr"), &"b".repeat(500)])
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(text(&output.stderr).ends_with(": cannot write the file\n"));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+}
+
+#[test]
 fn malformed_command_lines_exit_with_2() {
     for args in [
         &[][..],

@@ -47,6 +47,24 @@ impl Homography {
         Ok(Homography { matrix })
     }
 
+    /// The map that takes (0, 0) to `origin`, and steps of 1 in x and y to
+    /// these steps from there.
+    pub fn from_axes(origin: Point, right: Point, down: Point) -> Homography {
+        Homography {
+            matrix: [
+                right.0, down.0, origin.0, right.1, down.1, origin.1, 0.0, 0.0, 1.0,
+            ],
+        }
+    }
+
+    /// The map that takes (y, x) to where this one takes (x, y).
+    pub fn transposed(&self) -> Homography {
+        let [a, b, c, d, e, f, g, h, i] = self.matrix;
+        Homography {
+            matrix: [b, a, c, e, d, f, h, g, i],
+        }
+    }
+
     /// Maps a point; fails for one that maps to infinity.
     pub fn apply(&self, x: f64, y: f64) -> Result<Point, Error> {
         let m = &self.matrix;

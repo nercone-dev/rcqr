@@ -1,7 +1,9 @@
 use std::fmt::Write;
 
 use crate::error::Error;
-use crate::helpers::{Grid, QRCode, QRErrorCorrection, QRLocator, QRSegment, RGB, Raster};
+use crate::helpers::{
+    Grid, QRCode, QRErrorCorrection, QRLocation, QRLocator, QRSegment, RGB, Raster,
+};
 use crate::versions::{RCQRBase, RCQRReading};
 
 /// A color in units of 1/8.
@@ -563,12 +565,26 @@ impl RCQR1 {
     /// If the image holds several, one of them is read.
     pub fn read(raster: &Raster) -> Result<RCQR1Reading, Error> {
         let mut problem = Error::NotFound;
+        let mut last: Option<(QRLocation, Grid<RGB>)> = None;
         for location in QRLocator::locate(raster) {
-            let colors = QRLocator::sample(raster, &location);
-            match colors.and_then(|colors| Self::read_colors(&colors)) {
+            let colors = match last.take() {
+                // The same modules, with rows and columns exchanged.
+                Some((other, colors)) if location.mirrors(&other) => {
+                    Grid::from_fn(colors.size(), |row, column| colors[(column, row)])
+                }
+                _ => match QRLocator::sample(raster, &location) {
+                    Ok(colors) => colors,
+                    Err(e) => {
+                        problem = e;
+                        continue;
+                    }
+                },
+            };
+            match Self::read_colors(&colors) {
                 Ok(reading) => return Ok(reading),
                 Err(e) => problem = e,
             }
+            last = Some((location, colors));
         }
         Err(problem)
     }

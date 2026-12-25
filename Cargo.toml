@@ -7,7 +7,7 @@ license = "MIT"
 description = "QR Code, but more reliable with colors"
 repository = "https://github.com/nercone-dev/rcqr"
 # The repository also holds the Python implementation; the crate is only the Rust sources.
-include = ["/src/**/*.rs", "/Cargo.toml", "/Cargo.lock", "/README.md"]
+include = ["/src/**/*.rs", "/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md"]
 
 [dependencies]
 clap = { version = "4.6.7", features = ["derive"] }

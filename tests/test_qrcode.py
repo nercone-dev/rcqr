@@ -6,7 +6,7 @@ from typing import List
 import pytest
 
 from rcqr import QRCode, QRErrorCorrection, QRSegment, Raster
-from rcqr.helpers import BCH, BitReader, BitWriter, Homography, QRMode, ReedSolomon
+from rcqr.helpers import BCH, BitReader, BitWriter, Homography, Luma, QRMode, ReedSolomon
 
 def bits(*fields: str) -> bytes:
     text = "".join(fields).replace(" ", "")
@@ -182,3 +182,38 @@ def test_png_round_trip_and_damage() -> None:
             Raster.from_png(data)
     with pytest.raises(ValueError):
         Raster.from_png(png, max_pixels=5)
+
+# ISO/IEC 18004: the format information is there twice, so that one copy may be lost.
+def test_one_copy_of_the_format_information_may_be_lost() -> None:
+    rnd = random.Random(11)
+    code = QRCode.encode([QRSegment.byte(b"format")], QRErrorCorrection.Q)
+    for positions in QRCode.format_positions(code.version):
+        for _ in range(100):
+            modules = [list(row) for row in code.modules]
+            for row, column in positions:
+                modules[row][column] = rnd.random() < 0.5
+            read = QRCode.decode(modules)
+            assert (read, read.error_correction, read.mask) == (code, code.error_correction, code.mask)
+
+def test_luma_between_pixels() -> None:
+    luma = Luma(2, 2, bytes([0, 100, 200, 100]))
+    for (x, y), value in (((0.5, 0.5), 0), ((1.5, 0.5), 100), ((1.0, 0.5), 50), ((0.5, 1.0), 100), ((1.0, 1.0), 100),
+                          ((-9.0, 9.0), 200)):
+        assert luma.at(x, y) == value
+
+# ISO/IEC 18004: unused capacity is filled with padding codewords.
+@pytest.mark.parametrize("version", [1, 2, 7])
+def test_blocks_of_zeros_are_no_symbol(version: int) -> None:
+    for level in QRErrorCorrection:
+        modules = QRCode.draw(version, level, 0, bytes(QRCode.total_codewords(version)))
+        with pytest.raises(ValueError):
+            QRCode.decode(modules)
+        empty = QRCode.encode([], level, version)
+        assert QRCode.decode(empty.modules) == empty
+
+def test_confidence_has_the_size_of_the_symbol() -> None:
+    modules = QRCode.encode([QRSegment.byte(b"a")]).modules
+    for confidence in ([], [[255] * 21] * 20, [[255] * 20] * 21):
+        for read in (QRCode.decode, QRCode.decode_format, QRCode.decode_formats):
+            with pytest.raises(ValueError):
+                read(modules, confidence)

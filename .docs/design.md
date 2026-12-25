@@ -64,8 +64,32 @@ With as many erasures as check symbols, any block decodes to something. Two chec
 
 - A pixel counts as dark from `t = 0.6`, not 0.5, as composites may lie at the middle. 0.75 and 0.45 are tried afterwards.
 - Version 1 has no alignment pattern, and the fourth corner guessed from three finder patterns is wrong under perspective. It is then moved to where the modules are most uniform, which needs no pattern and also serves symbols whose alignment pattern is damaged.
-- An image full of false finder patterns must not take excessive time. Candidates are looked up by cells of 32 pixels while scanning (comparing with all of them made the time grow with the square of the number of pixels), only the 12 crossed most often are combined, at most 10 triples are tried per threshold and polarity, and a triple is dropped before the expensive search for the fourth corner if the timing patterns do not have about the right number of changes.
+- One finder pattern may be missing. In a drawing that places a symbol behind a figure, a covered corner is common, and requiring all three read none of 420 test symbols with one covered. Two finder patterns and the timing pattern between them (or, on the diagonal, the two beside the missing one) leave few places for the third. It is searched for there by comparing all of its modules, and where it should be is kept as a candidate too: a corner covered in the color of the front looks like a finder pattern in the wrong place. These symbols are only tried after all with three finder patterns, at every threshold, so they cost nothing where those are read.
+- Edges are placed between pixels, by where the interpolated brightness passes the threshold. With whole pixels, modules of 1.6 pixels are 1 or 2 pixels wide, and neither the proportions of a finder pattern nor its center can be told. Enlarging the image would do the same, but costs its square in time and memory.
+- When a place cannot be read, its corners are moved to where the modules with known values, and the quiet zone, contrast the most, and it is tried again. It is not done at first because it makes modules below 1.5 pixels slightly worse (26 instead of 30 of 40 read at 1.2 pixels), while it helps where a finder pattern is covered under perspective (58 instead of 51 of 60). Modules that do not look as they should are left out, as the search would be drawn to the edges of whatever covers them.
+- Different thresholds, and two finder patterns instead of three, often lead to the same place again. Places whose corners all lie within a tenth of a module of an earlier one are skipped; with a quarter, two of 80 symbols with modules of 1.6 pixels were lost.
+- An image full of false finder patterns must not take excessive time. A finder pattern is found by its proportions along two lines, which noise often has too, so all of its modules are compared before anything that takes long. A missing finder pattern is only searched for when its turn comes, for at most 10 pairs, and no symbol larger than 200 modules is assumed: the search area grows with the square of the size, and two finder patterns 6,400 modules apart in a file of 2 KB kept Rust busy for 17 seconds. Candidates are looked up by cells of 32 pixels while scanning (comparing with all of them made the time grow with the square of the number of pixels), only the 12 crossed most often are combined, at most 10 triples are tried per threshold and polarity, and a triple is dropped before the expensive search for the fourth corner if the timing patterns do not have about the right number of changes.
 - The distance of two finder patterns has to be 9 modules, not the 14 of version 1: the module size is measured along the axes of the image, which makes it look larger by a factor of 1.41 at 45 degrees.
+
+### Modules of less than two pixels
+
+Each pixel then shows several modules, and the color at the center of a module is that of a mixture. The colors are found that explain the pixels best: every pixel is the mean of the modules it covers, and a few rounds of simultaneous iterative reconstruction (SIRT) solve that for the modules. At 1.3 pixels per module, this reads 60 of 60 symbols instead of 38.
+
+- From 2 pixels on it made no difference, and more than 6 rounds did not either.
+- Some programs shrink images by the mean of light rather than of sRGB values. Solving in linear light as well, and taking the result that explains the pixels better, read no more symbols, so it was left out.
+
+### Both copies of the format information are tried
+
+Damage can turn one copy of the format information into that of another format. Taking the first one that can be read made 151 of 400 symbols unreadable whose other copy was intact. All that the copies can mean are tried, the one with the least damage first. The order matters: a block of level Q is also a valid block of level M where the generator polynomial of M divides that of Q, so a wrong format can give the right text with the wrong level.
+
+### A symbol without segments needs its padding
+
+A block of zeros is valid in a Reed-Solomon code, so a checkerboard with finder patterns read as an empty text. A symbol without segments is therefore only accepted if the rest of its capacity is filled with the padding codewords that ISO/IEC 18004 prescribes.
+
+## Command line
+
+- An output file is written under another name in the same folder and then renamed, so that a full disk does not destroy the file that was there. Devices and pipes are written directly, and so is a file in a folder that takes no new ones. The new file gets the permissions of the old one before its content.
+- Input is read only as far as needed to refuse it: the signature first, then no more than the largest image within the limit on pixels can take. Metadata of PNG images (text, color profiles) is skipped without decompressing it, as 500 KB of it can stand for 500 MB.
 
 ## Drawing
 
@@ -84,7 +108,7 @@ The path of a layer used to have one rectangle per horizontal run of modules. In
 - `segno` 1.6.6, tried as a reference for test vectors, adds a zero byte before the padding codewords. Its symbols can be read, but differ from those of `qrcode` and of this project, which follow the standard.
 - Python has no dependencies, so it has its own PNG reader and writer on top of `zlib`. Rust uses the `png` crate, as its standard library has no Deflate.
 - Kanji mode needs Shift JIS, which Rust's standard library does not have; `encoding_rs` provides it. Python uses `cp932`, which has the same extensions of JIS X 0208 as the Shift JIS of the WHATWG Encoding Standard that `encoding_rs` implements. The two differ in the bytes A0 and FD to FF and in a few characters that only resemble the ones in the set (such as ¢ and ‖); Python refuses those too. The results were compared for every one- and two-byte sequence and every character of the Basic Multilingual Plane.
-- Colors are compared as integers in units of 1/8, so both implementations decide alike. Only the geometry uses floating-point numbers.
+- Colors are compared as integers in units of 1/8, so both implementations decide alike. Only the geometry and the separation of small modules use floating-point numbers, with the same steps in the same order.
 - `penalty` counts light modules beside the finder-like pattern in the quiet zone too. Implementations differ in this; it only affects which mask is chosen, and any mask is valid.
 
 ## Source layout and build backend

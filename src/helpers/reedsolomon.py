@@ -1,4 +1,4 @@
-from typing import ClassVar, List, Optional, Sequence, Tuple
+from typing import ClassVar, Dict, List, Optional, Sequence, Tuple
 
 class ReedSolomon:
     """Reed-Solomon codes over GF(256), correcting errors and erasures.
@@ -28,6 +28,7 @@ class ReedSolomon:
         if value != 1:
             raise ValueError("polynomial must be primitive of degree 8")
         self.exp += self.exp
+        self._generators: Dict[int, List[int]] = {}
 
     def multiply(self, a: int, b: int) -> int:
         if a == 0 or b == 0:
@@ -47,9 +48,13 @@ class ReedSolomon:
 
     def evaluate(self, polynomial: Sequence[int], x: int) -> int:
         """The value at x of a polynomial given with the highest power first."""
+        if x == 0:
+            return polynomial[-1] if polynomial else 0
+        exp, log = self.exp, self.log
+        factor = log[x]
         value = 0
         for coefficient in polynomial:
-            value = self.multiply(value, x) ^ coefficient
+            value = exp[log[value] + factor] ^ coefficient if value else coefficient
         return value
 
     def product(self, a: Sequence[int], b: Sequence[int]) -> List[int]:
@@ -61,10 +66,13 @@ class ReedSolomon:
 
     def generator(self, checks: int) -> List[int]:
         """The generator polynomial for checks check symbols, highest power first."""
-        out = [1]
-        for i in range(checks):
-            out = self.product(out, [1, self.power(self.first_root + i)])
-        return out
+        if checks not in self._generators:
+            out = [1]
+            for i in range(checks):
+                out = self.product(out, [1, self.power(self.first_root + i)])
+            # Used again for every block of a symbol.
+            self._generators[checks] = out
+        return list(self._generators[checks])
 
     def encode(self, data: Sequence[int], checks: int) -> bytes:
         """The check symbols for data."""

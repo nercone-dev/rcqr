@@ -57,6 +57,8 @@ pub struct QRCode {
 impl QRCode {
     pub const MIN_VERSION: usize = 1;
     pub const MAX_VERSION: usize = 40;
+    /// The size of a symbol of the smallest version.
+    pub const MIN_SIZE: usize = 21;
     pub const MASKS: u8 = 8;
     pub const FORMAT: BCH = BCH::new(0x537, 5, 0x5412);
     pub const VERSION_INFORMATION: BCH = BCH::new(0x1F25, 6, 0);
@@ -562,8 +564,25 @@ impl QRCode {
         if confidence.size() != modules.size() {
             return Err(Error::SymbolSize);
         }
-        let (error_correction, mask) = Self::decode_format(modules, confidence)?;
+        // The problem with the first format, which is the likeliest.
+        let mut problem = None;
+        for (error_correction, mask) in Self::decode_formats(modules, confidence)? {
+            match Self::decode_as(modules, confidence, version, error_correction, mask) {
+                Ok(code) => return Ok(code),
+                Err(e) => problem = problem.or(Some(e)),
+            }
+        }
+        Err(problem.unwrap_or(Error::FormatInformation))
+    }
 
+    /// Reads a symbol as [`Self::decode_with_confidence`] does, but with a known format.
+    fn decode_as(
+        modules: &Grid<bool>,
+        confidence: &Grid<u8>,
+        version: usize,
+        error_correction: QRErrorCorrection,
+        mask: u8,
+    ) -> Result<QRCode, Error> {
         let total = Self::total_codewords(version)?;
         let mut codewords = vec![0u8; total];
         let mut certainty = vec![Self::MAX_CONFIDENCE; total];
@@ -590,20 +609,43 @@ impl QRCode {
             }
             data.extend_from_slice(&block[..count]);
         }
+        let segments = QRSegment::read_all(&data, version)?;
+        // Blocks of zeros are valid, so an area in one pattern can look like
+        // a symbol without segments. A real one is filled up with padding.
+        let padding = [0xEC, 0x11].into_iter().cycle();
+        let empty = std::iter::once(0).chain(padding).take(data.len());
+        if segments.is_empty() && !data.iter().copied().eq(empty) {
+            return Err(Error::Uncorrectable);
+        }
         Ok(QRCode {
             version,
             error_correction,
             mask,
             modules: Self::draw(version, error_correction, mask, &codewords)?,
-            segments: QRSegment::read_all(&data, version)?,
+            segments,
         })
     }
 
-    /// The error correction level and mask in the format information.
+    /// The likeliest error correction level and mask by the format information.
     pub fn decode_format(
         modules: &Grid<bool>,
         confidence: &Grid<u8>,
     ) -> Result<(QRErrorCorrection, u8), Error> {
+        Self::decode_formats(modules, confidence)?
+            .first()
+            .copied()
+            .ok_or(Error::FormatInformation)
+    }
+
+    /// The error correction levels and masks that the format information can
+    /// mean, the likeliest first.
+    ///
+    /// Damage can turn one copy into that of another format, so only the
+    /// rest of the symbol tells which of them is right.
+    pub fn decode_formats(
+        modules: &Grid<bool>,
+        confidence: &Grid<u8>,
+    ) -> Result<Vec<(QRErrorCorrection, u8)>, Error> {
         let copies = Self::format_positions(Self::version_of(modules.size())?)?.map(|positions| {
             let mut word = 0;
             let mut erased = 0;
@@ -615,15 +657,33 @@ impl QRCode {
         });
         // Both copies together first: that corrects more than either alone,
         // unless one of them is destroyed.
-        let data = [&copies[..], &copies[..1], &copies[1..]]
+        let mut found: Vec<u32> = [&copies[..], &copies[..1], &copies[1..]]
             .into_iter()
-            .find_map(|attempt| Self::FORMAT.decode(attempt))
-            .ok_or(Error::FormatInformation)?;
-        let error_correction = QRErrorCorrection::ALL
-            .into_iter()
-            .find(|level| level.indicator() == data >> 3)
-            .ok_or(Error::FormatInformation)?;
-        Ok((error_correction, (data & 7) as u8))
+            .filter_map(|attempt| Self::FORMAT.decode(attempt))
+            .collect();
+        // Those that one of the copies shows with the least damage first. Of
+        // equal ones, both copies together are more certain than either alone.
+        found.sort_by_cached_key(|&data| {
+            copies
+                .iter()
+                .map(|&(word, erased)| {
+                    let expected = Self::FORMAT.encode(data).unwrap_or(0);
+                    2 * ((word ^ expected) & !erased).count_ones() + erased.count_ones()
+                })
+                .min()
+        });
+        let mut out = Vec::new();
+        for data in found {
+            let error_correction = QRErrorCorrection::ALL
+                .into_iter()
+                .find(|level| level.indicator() == data >> 3)
+                .ok_or(Error::FormatInformation)?;
+            let format = (error_correction, (data & 7) as u8);
+            if !out.contains(&format) {
+                out.push(format);
+            }
+        }
+        Ok(out)
     }
 
     /// Corrects one block by generalized minimum distance decoding.

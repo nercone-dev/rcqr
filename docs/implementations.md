@@ -31,7 +31,7 @@ rcqr inspect  [-s VERSION] [FILE ...]
 `generate` makes a symbol for TEXT. If TEXT is omitted or `-`, it is read from standard input as UTF-8, without its last line break. Options of every version:
 
 - `-f`, `--format`: `svg` or `png` (default: `png` if the output file ends in `.png`, otherwise `svg`).
-- `-o`, `--output`: the file to write (default: standard output). An existing file is replaced.
+- `-o`, `--output`: the file to write (default: standard output). An existing file is replaced as a whole and keeps its permissions; if writing fails, it stays as it was. In a folder without write permission, it is overwritten in place instead.
 - `-e`, `--error-correction`: error correction level of the QR code (default `M`).
 - `--qr-version`: QR code version, 1 to 40 (default: the smallest that fits).
 - `-q`, `--quiet-zone`: width of the margin in modules (default 4).
@@ -58,8 +58,8 @@ Text:        https://nercone.dev/
 
 - Both read ordinary QR codes too; `inspect` then prints `Layers: not read`. A damaged RCQR whose layers could not be used is shown the same way. Under strongly uneven light, an ordinary QR code may be shown with `Layers: read`; its content is still right.
 - `Restored` counts the modules whose own color said something else than the corrected symbol has there. It can be above 0 for an undamaged symbol with the palette `vivid`, whose brightest composite is nearer to the front than to the background.
-- `inspect` prints control characters in the text as `\x1b`. `read` prints the text as it is; take care with symbols from untrusted sources on a terminal.
-- If no FILE is given, or it is `-`, the image is read from standard input. Only PNG is supported; convert other formats first, or use the library.
+- `inspect` prints control characters in the text as `\x1b`, and characters that change the direction or the lines of text as `\u202e`. `read` prints the text as it is; take care with symbols from untrusted sources on a terminal.
+- If no FILE is given, or it is `-`, the image is read from standard input. Only PNG is supported; convert other formats first, or use the library. Files of more than 9 × 2^26 bytes (604 MB) are refused.
 
 ## Library
 
@@ -105,11 +105,12 @@ The QR code implementation (`QRCode`, `QRSegment`, `QRLocator` in `helpers`) and
 ### Limits of image reading
 
 - One symbol is read per image. If there are several, which one is not defined.
-- All three finder patterns have to be visible, as for an ordinary QR code.
+- Two of the three finder patterns have to be visible. The third may be covered, even entirely, but the timing patterns beside it may not.
+- Modules should be at least 2 pixels large. In measurements with images shrunk by averaging, all symbols with 1.5 pixels per module or more were read, three quarters of those with 1.2, and hardly any with 1.1. The smaller the modules, the less certain it is that the layers can be read; the front alone is then read.
 - Rotation, mirroring and moderate perspective are corrected. Curved surfaces are not.
 - The colors are measured once for the whole symbol. If the color of the light changes strongly across it, the layers may not be usable, and the front alone is read.
 - `Raster.from_png` refuses images of more than 2^26 pixels before decompressing them. The limit can be changed (`max_pixels`, `from_png_within`).
-- The time grows with the number of pixels, and with the number of patterns that look like a symbol but cannot be read. Python takes seconds per megapixel. Badly damaged symbols and images made to be slow can take it from ten seconds to minutes even below one megapixel, where Rust takes about a second. Scale large images down first; 4 pixels per module are enough. Applications that read untrusted images should lower the limit on pixels and set a time limit.
+- The time grows with the number of pixels, and with the number of patterns that look like a symbol but cannot be read. Python takes up to about a second per megapixel for an ordinary image, but about ten seconds for a large, badly damaged symbol, and up to a minute for the worst images made to be slow that were found, files of a few KB. Rust took 0.1 seconds and up to a second for these. Scale large images down first; 4 pixels per module are enough. Applications that read untrusted images should lower the limit on pixels and set a time limit.
 
 ## Differences between the implementations
 
@@ -117,7 +118,7 @@ The QR code implementation (`QRCode`, `QRSegment`, `QRLocator` in `helpers`) and
 - Rust holds modules in a `Grid`, indexed by `(row, column)`; Python in nested sequences.
 - The PNG files have the same pixels, but not the same bytes.
 - Python's argparse accepts abbreviated long options (`--pal`), a repeated option (the last one counts) and a TEXT such as `-5`; Rust refuses them. Put `--` before a TEXT that starts with `-`. An argument that is not UTF-8 gives exit status 1 in Python and 2 in Rust.
-- Both refuse PNG images that violate the format, but not in every case the same ones. Valid images give the same pixels.
+- Both refuse PNG images that violate the format, but not in every case the same ones. Valid images give the same pixels, except that Rust ignores the transparent color of a grayscale image of less than 8 bits if its unused bits are set.
 
 ## Tests
 

@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from operator import index
-from typing import Any, ClassVar, List, Optional, Sequence, Set, Tuple
+from typing import Any, ClassVar, Dict, List, Optional, Sequence, Set, Tuple
 
-from ..helpers import QRCode, QRErrorCorrection, QRLocator, QRSegment, Raster
+from ..helpers import QRCode, QRErrorCorrection, QRLocation, QRLocator, QRSegment, Raster
 from ..helpers.raster import RGB
 from .base import RCQRBase, RCQRReading
 
@@ -381,9 +381,17 @@ class RCQR1(RCQRBase):
         if none can be read.
         """
         problem = "No symbol found"
+        last: Optional[QRLocation] = None
+        colors: List[List[RGB]] = []
         for location in QRLocator.locate(raster):
             try:
-                return cls.read_colors(QRLocator.sample(raster, location))
+                if last is not None and location.mirrors(last):
+                    # The same modules, with rows and columns exchanged.
+                    colors = [list(column) for column in zip(*colors)]
+                else:
+                    colors = QRLocator.sample(raster, location)
+                last = location
+                return cls.read_colors(colors)
             except ValueError as e:
                 problem = str(e)
         raise ValueError(problem)
@@ -483,23 +491,31 @@ class RCQR1(RCQRBase):
         size = len(colors)
         modules = [list(row) for row in own]
         confidence = [[0] * size for _ in range(size)]
+        # Many modules have the same color, and most groups the same shape.
+        costs_of = {color: references.costs(color) for color in {color for row in colors for color in row}}
+        shapes: Dict[Tuple[Tuple[int, ...], ...], List[List[int]]] = {}
         for row in range((size + 1) // 2):
             for column in range((size + 1) // 2):
                 group = list(dict.fromkeys(((row, column), *cls.partners(size, row, column))))
-                partners = [[group.index(p) for p in cls.partners(size, r, c)] for r, c in group]
-                costs = [references.costs(colors[r][c]) for r, c in group]
+                partners = tuple(tuple(group.index(p) for p in cls.partners(size, r, c)) for r, c in group)
+                if partners not in shapes:
+                    shapes[partners] = [
+                        [-1 if values >> i & 1 else sum((values >> p & 1) << layer for layer, p in enumerate(shown))
+                         for i, shown in enumerate(partners)]
+                        for values in range(1 << len(group))]
+                costs = [costs_of[colors[r][c]] for r, c in group]
                 known = [function[r][c] for r, c in group]
                 # best[i][v]: the least cost at which module i has the value v.
                 best: List[List[Optional[int]]] = [[None, None] for _ in group]
-                for values in range(1 << len(group)):
-                    if any(k is not None and k != bool(values >> i & 1) for i, k in enumerate(known)):
+                fixed = sum(1 << i for i, k in enumerate(known) if k is not None)
+                expected = sum(1 << i for i, k in enumerate(known) if k)
+                # What each module shows, by the values of the group: the last cost is that of the front.
+                for values, shown in enumerate(shapes[partners]):
+                    if values & fixed != expected:
                         continue
                     cost = 0
-                    for i, shown in enumerate(partners):
-                        if values >> i & 1:
-                            cost += costs[i][-1]
-                        else:
-                            cost += costs[i][sum((values >> p & 1) << layer for layer, p in enumerate(shown))]
+                    for module, look in zip(costs, shown):
+                        cost += module[look]
                     for i in range(len(group)):
                         least = best[i][values >> i & 1]
                         if least is None or cost < least:

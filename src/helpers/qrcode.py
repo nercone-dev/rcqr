@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from enum import Enum
+from functools import lru_cache
 from typing import ClassVar, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from .bch import BCH
@@ -26,6 +27,8 @@ class QRCode:
 
     MIN_VERSION: ClassVar[int] = 1
     MAX_VERSION: ClassVar[int] = 40
+    # The size of a symbol of the smallest version.
+    MIN_SIZE: ClassVar[int] = 21
     MASKS: ClassVar[int] = 8
     FORMAT: ClassVar[BCH] = BCH(0x537, 5, 0x5412)
     VERSION_INFORMATION: ClassVar[BCH] = BCH(0x1F25, 6)
@@ -135,7 +138,8 @@ class QRCode:
         return first, [(column, row) for row, column in first]
 
     @classmethod
-    def function_modules(cls, version: int) -> List[List[Optional[bool]]]:
+    @lru_cache(maxsize=8)
+    def function_modules(cls, version: int) -> Tuple[Tuple[Optional[bool], ...], ...]:
         """The modules that are the same in every symbol of version; None for the others.
 
         The format information is not among them, as it depends on the symbol.
@@ -162,10 +166,11 @@ class QRCode:
             for positions in cls.version_positions(version):
                 for i, (row, column) in enumerate(positions):
                     out[row][column] = bits >> i & 1 == 1
-        return out
+        return tuple(map(tuple, out))
 
     @classmethod
-    def data_positions(cls, version: int) -> List[Tuple[int, int]]:
+    @lru_cache(maxsize=8)
+    def data_positions(cls, version: int) -> Tuple[Tuple[int, int], ...]:
         """The (row, column) of every module that holds data, in the order of the bits."""
         size = cls.size_of(version)
         function = cls.function_modules(version)
@@ -178,7 +183,7 @@ class QRCode:
                     if function[row][column] is None and (row, column) not in reserved:
                         out.append((row, column))
             upward = not upward
-        return out
+        return tuple(out)
 
     @staticmethod
     def mask_bit(mask: int, row: int, column: int) -> bool:
@@ -361,15 +366,27 @@ class QRCode:
         ValueError if the symbol cannot be read.
         """
         size = len(modules)
-        version = cls.version_of(size)
+        cls.version_of(size)
         if any(len(row) != size for row in modules):
             raise ValueError("Invalid symbol size")
         if confidence is None:
             confidence = [[cls.MAX_CONFIDENCE] * size for _ in range(size)]
         elif len(confidence) != size or any(len(row) != size for row in confidence):
             raise ValueError("Invalid symbol size")
-        error_correction, mask = cls.decode_format(modules, confidence)
+        problem: Optional[ValueError] = None
+        for error_correction, mask in cls.decode_formats(modules, confidence):
+            try:
+                return cls.decode_as(modules, confidence, error_correction, mask)
+            except ValueError as e:
+                # The first one is the likeliest.
+                problem = problem or e
+        raise problem or ValueError("Format information cannot be read")
 
+    @classmethod
+    def decode_as(cls, modules: Sequence[Sequence[bool]], confidence: Sequence[Sequence[int]],
+                  error_correction: QRErrorCorrection, mask: int) -> QRCode:
+        """Reads a symbol as decode does, but with a known format."""
+        version = cls.version_of(len(modules))
         total = cls.total_codewords(version)
         codewords = bytearray(total)
         certainty = [cls.MAX_CONFIDENCE] * total
@@ -387,25 +404,47 @@ class QRCode:
                 codewords[place] = codeword
             data += block[:count]
         segments = QRSegment.read_all(bytes(data), version)
+        # Blocks of zeros are valid, so an area in one pattern can look like
+        # a symbol without segments. A real one is filled up with padding.
+        if not segments and data != (b"\0" + b"\xec\x11" * len(data))[:len(data)]:
+            raise ValueError("Too many errors to correct")
         return cls(version, error_correction, mask, cls.draw(version, error_correction, mask, bytes(codewords)), segments)
 
     @classmethod
     def decode_format(cls, modules: Sequence[Sequence[bool]], confidence: Sequence[Sequence[int]]) -> Tuple[QRErrorCorrection, int]:
-        """The error correction level and mask in the format information."""
+        """The likeliest error correction level and mask by the format information."""
+        for found in cls.decode_formats(modules, confidence):
+            return found
+        raise ValueError("Format information cannot be read")
+
+    @classmethod
+    def decode_formats(cls, modules: Sequence[Sequence[bool]],
+                       confidence: Sequence[Sequence[int]]) -> List[Tuple[QRErrorCorrection, int]]:
+        """The error correction levels and masks that the format information can mean, the likeliest first.
+
+        Damage can turn one copy into that of another format, so only the
+        rest of the symbol tells which of them is right.
+        """
+        size = len(modules)
+        if len(confidence) != size or any(len(row) != size for grid in (modules, confidence) for row in grid):
+            raise ValueError("Invalid symbol size")
         copies = []
-        for positions in cls.format_positions(cls.version_of(len(modules))):
+        for positions in cls.format_positions(cls.version_of(size)):
             word = erased = 0
             for i, (row, column) in enumerate(positions):
                 word |= int(bool(modules[row][column])) << i
                 erased |= int(confidence[row][column] == 0) << i
             copies.append((word, erased))
-        # Both copies together first: that corrects more than either alone,
-        # unless one of them is destroyed.
-        for attempt in (copies, copies[:1], copies[1:]):
-            data = cls.FORMAT.decode(attempt)
-            if data is not None:
-                return QRErrorCorrection(data >> 3), data & 7
-        raise ValueError("Format information cannot be read")
+        found = [cls.FORMAT.decode(attempt) for attempt in (copies, copies[:1], copies[1:])]
+
+        def damage(data: int) -> int:
+            expected = cls.FORMAT.encode(data)
+            return min(2 * bin((word ^ expected) & ~erased).count("1") + bin(erased).count("1") for word, erased in copies)
+
+        # Those that one of the copies shows with the least damage first. Of
+        # equal ones, both copies together are more certain than either alone.
+        likely = sorted((data for data in dict.fromkeys(found) if data is not None), key=damage)
+        return [(QRErrorCorrection(data >> 3), data & 7) for data in likely]
 
     @classmethod
     def correct(cls, block: Sequence[int], certainty: Sequence[int], checks: int, protection: int) -> bytes:

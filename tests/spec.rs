@@ -1,4 +1,5 @@
 use rcqr::helpers::{BCH, BitReader, BitWriter, Grid, Homography, QRMode, RGB, ReedSolomon};
+use rcqr::helpers::{Luma, QRLocator};
 use rcqr::{
     Error, QRCode, QRErrorCorrection, QRSegment, RCQR, RCQR1, RCQR1Options, RCQR1Palette, RCQRBase,
     RCQRReading, Raster,
@@ -625,4 +626,237 @@ fn homography_maps_its_points() {
         Homography::from_points(&line, &target),
         Err(Error::Homography)
     );
+}
+
+/// `raster` shrunk to `side` pixels, each the mean of the area it covers.
+fn shrunk(raster: &Raster, side: usize) -> Raster {
+    let scale = raster.width() as f64 / side as f64;
+    let overlap = |pixel: usize, place: usize| {
+        let start = (pixel as f64).max(place as f64 * scale);
+        let end = (pixel as f64 + 1.0).min((place as f64 + 1.0) * scale);
+        (end - start).max(0.0)
+    };
+    let covered = |place: usize| {
+        let start = (place as f64 * scale) as usize;
+        start
+            ..((place as f64 + 1.0) * scale)
+                .ceil()
+                .min(raster.width() as f64) as usize
+    };
+    let mut data = Vec::new();
+    for y in 0..side {
+        for x in 0..side {
+            let mut total = [0.0; 3];
+            for v in covered(y) {
+                for u in covered(x) {
+                    let share = overlap(u, x) * overlap(v, y) / (scale * scale);
+                    for (sum, value) in total.iter_mut().zip(raster.pixel(u, v)) {
+                        *sum += share * f64::from(value);
+                    }
+                }
+            }
+            data.extend(total.map(|sum| (sum + 0.5) as u8));
+        }
+    }
+    Raster::new(side, side, data).unwrap()
+}
+
+#[test]
+fn small_modules_are_read() {
+    for palette in [RCQR1Palette::DARK, RCQR1Palette::LIGHT] {
+        for text in [
+            "small",
+            "https://nercone.dev/",
+            &"https://nercone.dev/".repeat(4),
+        ] {
+            let options = RCQR1Options {
+                palette,
+                ..RCQR1Options::default()
+            };
+            let symbol = RCQR1::from_text_with(text, &options).unwrap();
+            let raster = symbol.to_raster(8, 4).unwrap();
+            for module in [1.5, 1.6, 1.8, 2.3] {
+                let side = ((symbol.size() + 8) as f64 * module).round() as usize;
+                let reading = RCQR1::read(&shrunk(&raster, side)).unwrap();
+                assert_eq!(reading.text().unwrap(), text, "{module}");
+            }
+        }
+    }
+}
+
+/// `raster` with a rectangle of modules, counted from the top left of the symbol, in one color.
+fn covered(raster: &Raster, module: usize, rows: [usize; 2], columns: [usize; 2]) -> Raster {
+    let inside = |place: usize, [from, to]: [usize; 2]| {
+        ((from + 4) * module..(to + 4) * module).contains(&place)
+    };
+    let width = raster.width();
+    let data = (0..width * raster.height())
+        .flat_map(|i| match (i % width, i / width) {
+            (x, y) if inside(x, columns) && inside(y, rows) => [40, 45, 42],
+            (x, y) => raster.pixel(x, y),
+        })
+        .collect();
+    Raster::new(width, raster.height(), data).unwrap()
+}
+
+#[test]
+fn one_finder_pattern_may_be_covered() {
+    for palette in [RCQR1Palette::DARK, RCQR1Palette::LIGHT] {
+        for text in [
+            "covered",
+            "https://nercone.dev/",
+            &"https://nercone.dev/".repeat(6),
+        ] {
+            let options = RCQR1Options {
+                palette,
+                ..RCQR1Options::default()
+            };
+            let symbol = RCQR1::from_text_with(text, &options).unwrap();
+            let raster = symbol.to_raster(6, 4).unwrap();
+            let far = symbol.size() - 7;
+            for (row, column) in [(0, 0), (0, far), (far, 0)] {
+                for part in [2, 7] {
+                    let image = covered(&raster, 6, [row, row + 7], [column, column + part]);
+                    let reading = RCQR1::read(&image).unwrap_or_else(|e| {
+                        panic!("{e}: {text} {row} {column} {part} {palette:?}")
+                    });
+                    assert_eq!(reading.text().unwrap(), text);
+                    assert_eq!(reading.code().modules(), symbol.code().modules());
+                }
+            }
+        }
+    }
+}
+
+// ISO/IEC 18004: the format information is there twice, so that one copy may be lost.
+#[test]
+fn one_copy_of_the_format_information_may_be_lost() {
+    let mut random = Random(11);
+    let code = QRCode::encode(
+        &[QRSegment::byte("format")],
+        QRErrorCorrection::Q,
+        None,
+        None,
+    )
+    .unwrap();
+    for positions in QRCode::format_positions(code.version()).unwrap() {
+        for _ in 0..300 {
+            let mut modules = code.modules().clone();
+            for position in positions {
+                modules[position] = random.below(2) == 1;
+            }
+            assert_eq!(QRCode::decode(&modules).as_ref(), Ok(&code));
+        }
+    }
+}
+
+/// A PNG image of one white pixel, with `extra` chunks before the pixels.
+fn pixel_with(extra: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
+    let png = Raster::new(1, 1, vec![255; 3]).unwrap().to_png().unwrap();
+    let checksum = |data: &[u8]| {
+        !data.iter().fold(u32::MAX, |crc, &byte| {
+            (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+                crc >> 1 ^ (0xEDB8_8320 & (crc & 1).wrapping_neg())
+            })
+        })
+    };
+    // The signature and the header take 33 bytes.
+    let mut out = png[..33].to_vec();
+    for (name, data) in extra {
+        let content = [&name[..], data].concat();
+        out.extend((data.len() as u32).to_be_bytes());
+        out.extend(&content);
+        out.extend(checksum(&content).to_be_bytes());
+    }
+    out.extend(&png[33..]);
+    out
+}
+
+#[test]
+fn metadata_does_not_count_as_pixels() {
+    let mut text = b"Comment\0".to_vec();
+    text.resize(100_000, b'a');
+    let raster = Raster::from_png_within(&pixel_with(&[(b"tEXt", text)]), 1).unwrap();
+    assert_eq!(raster.data(), [255; 3]);
+}
+
+#[test]
+fn luma_between_pixels() {
+    let luma = Luma::new(2, 2, vec![0, 100, 200, 100]);
+    for ((x, y), value) in [
+        ((0.5, 0.5), 0.0),
+        ((1.5, 0.5), 100.0),
+        ((1.0, 0.5), 50.0),
+        ((0.5, 1.0), 100.0),
+        ((1.0, 1.0), 100.0),
+        ((-9.0, 9.0), 200.0),
+    ] {
+        assert_eq!(luma.at(x, y), value);
+    }
+}
+
+#[test]
+fn locator_finds_the_corners() {
+    let symbol = RCQR1::from_text("https://nercone.dev/").unwrap();
+    let raster = symbol.to_raster(5, 4).unwrap();
+    let location = QRLocator::locate(&raster).next().unwrap();
+    assert_eq!((location.size, location.inverted), (25, true));
+    for (x, y) in [(0.0, 0.0), (25.0, 0.0), (0.0, 25.0), (25.0, 25.0)] {
+        let (u, v) = location.transform.apply(x, y).unwrap();
+        assert!((u - (x + 4.0) * 5.0).abs() < 0.5 && (v - (y + 4.0) * 5.0).abs() < 0.5);
+    }
+}
+
+#[test]
+fn malformed_palettes_are_refused() {
+    let palette = |colors: Vec<u8>, extra: &[(&[u8; 4], Vec<u8>)]| {
+        let mut png = pixel_with(&[&[(b"PLTE", colors)], extra].concat());
+        // An indexed image of 8 bits: the color type is the byte after the depth.
+        png[25] = 3;
+        let header = pixel_with(&[(b"IHDR", png[16..29].to_vec())]);
+        png[29..33].copy_from_slice(&header[33 + 8 + 13..33 + 8 + 17]);
+        Raster::from_png(&png)
+    };
+    for colors in [1, 4, 5] {
+        assert_eq!(palette(vec![0; colors], &[]), Err(Error::InvalidPNG));
+    }
+    let alphas = [(b"tRNS", vec![0; 2])];
+    assert_eq!(palette(vec![0; 3], &alphas), Err(Error::InvalidPNG));
+}
+
+// ISO/IEC 18004: unused capacity is filled with padding codewords.
+#[test]
+fn blocks_of_zeros_are_no_symbol() {
+    for version in [1, 2, 7] {
+        for level in QRErrorCorrection::ALL {
+            let codewords = vec![0; QRCode::total_codewords(version).unwrap()];
+            let modules = QRCode::draw(version, level, 0, &codewords).unwrap();
+            assert!(QRCode::decode(&modules).is_err());
+            let empty = QRCode::encode(&[], level, Some(version), None).unwrap();
+            assert_eq!(QRCode::decode(empty.modules()), Ok(empty));
+        }
+    }
+}
+
+/// Two finder patterns far apart, with a timing pattern between them.
+#[test]
+fn sizes_no_symbol_has_are_not_searched_for() {
+    let (width, height) = (8001usize, 40usize);
+    let data = (0..width * height)
+        .flat_map(|i| {
+            let (x, y) = (i % width, (i / width).wrapping_sub(8));
+            let ring = |x: usize| x.abs_diff(3).max(y.abs_diff(3));
+            let dark = match x {
+                0..=7 => matches!(ring(x), 0 | 1 | 3),
+                _ if x + 8 >= width => matches!(ring(width - 1 - x), 0 | 1 | 3),
+                _ => y == 6 && x % 2 == 0,
+            };
+            [if dark { 0 } else { 255 }; 3]
+        })
+        .collect();
+    let raster = Raster::new(width, height, data).unwrap();
+    let start = std::time::Instant::now();
+    assert!(RCQR1::read(&raster).is_err());
+    // It took a minute when the search grew with the distance.
+    assert!(start.elapsed().as_secs() < 20);
 }
