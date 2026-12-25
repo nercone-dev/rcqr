@@ -1,0 +1,15 @@
+[package]
+name = "rcqr"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT"
+description = "QR Code, but more reliable with colors"
+repository = "https://github.com/nercone-dev/rcqr"
+# The repository also holds the Python implementation; the crate is only the Rust sources.
+include = ["/src/**/*.rs", "/Cargo.toml", "/Cargo.lock", "/README.md"]
+
+[dependencies]
+clap = { version = "4.6.7", features = ["derive"] }
+encoding_rs = "0.8.35"
+png = "0.18.1"

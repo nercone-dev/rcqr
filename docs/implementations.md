@@ -1,0 +1,127 @@
+# Implementations
+
+RCQR has two implementations, Python and Rust. Both follow the specification ([spec/v1.md](../spec/v1.md)), produce the same symbols, and ship the same command line tool.
+
+| Language | Sources | Library | Command |
+|---|---|---|---|
+| Python | `src` (`*.py`, `pyproject.toml` at the root) | `from rcqr import RCQR` | `rcqr` |
+| Rust | `src` (`Cargo.toml` at the root) | `rcqr` crate | `cargo run --release --` |
+
+Python needs no package besides its standard library. Rust uses `clap` (command line), `png` (images) and `encoding_rs` (Shift JIS).
+
+## Versions
+
+Each version of the specification is a file `spec/v<N>.md` and has its own types in both libraries: `RCQR1` and `RCQR1Palette` implement `spec/v1.md`. Version 1 is the only version so far.
+
+`RCQR` and `RCQRPalette` are aliases of the latest version. Code that must keep one version's behaviour when a later version is released should name that version (`RCQR1`) instead of the alias.
+
+Every version implements a common interface, `RCQRBase` (an abstract base class in Python, a trait in Rust): making a symbol from text, drawing it, and reading one. What it reads is an `RCQRReading`.
+
+## Command line
+
+```
+rcqr generate [-s VERSION] [-f svg|png] [-o FILE] [-e L|M|Q|H] [--qr-version NUMBER]
+              [-q MODULES] [-m PIXELS] [VERSION OPTIONS] [TEXT]
+rcqr read     [-s VERSION] [FILE ...]
+rcqr inspect  [-s VERSION] [FILE ...]
+```
+
+`g`, `r` and `i` are short for `generate`, `read` and `inspect`. `-s`/`--spec` selects the specification version; the default is the latest. Exit status: 0 on success, 1 if any operation failed, 2 for a malformed command line.
+
+`generate` makes a symbol for TEXT. If TEXT is omitted or `-`, it is read from standard input as UTF-8, without its last line break. Options of every version:
+
+- `-f`, `--format`: `svg` or `png` (default: `png` if the output file ends in `.png`, otherwise `svg`).
+- `-o`, `--output`: the file to write (default: standard output). An existing file is replaced.
+- `-e`, `--error-correction`: error correction level of the QR code (default `M`).
+- `--qr-version`: QR code version, 1 to 40 (default: the smallest that fits).
+- `-q`, `--quiet-zone`: width of the margin in modules (default 4).
+- `-m`, `--module-size`: pixels per module of a PNG image (default 8). An SVG image has no size of its own, so there it is a malformed command line.
+
+Options of version 1:
+
+- `-p`, `--palette`: `dark` (default), `light` or `vivid`.
+- `--colors FRONT BACKGROUND RED GREEN BLUE`: any other colors, as six hexadecimal digits each. It cannot be combined with `-p`.
+
+If the colors do not have compatible contrast (section 4 of the specification), as with `vivid`, the symbol is made and a warning is printed to standard error.
+
+`read` prints the text of the symbol in each PNG image, followed by a line break. `inspect` prints what it found:
+
+```
+Version:     1
+Layers:      read
+QR version:  2 (25x25)
+Correction:  M
+Mask:        6
+Restored:    0 of 625 modules
+Text:        https://nercone.dev/
+```
+
+- Both read ordinary QR codes too; `inspect` then prints `Layers: not read`. A damaged RCQR whose layers could not be used is shown the same way. Under strongly uneven light, an ordinary QR code may be shown with `Layers: read`; its content is still right.
+- `Restored` counts the modules whose own color said something else than the corrected symbol has there. It can be above 0 for an undamaged symbol with the palette `vivid`, whose brightest composite is nearer to the front than to the background.
+- `inspect` prints control characters in the text as `\x1b`. `read` prints the text as it is; take care with symbols from untrusted sources on a terminal.
+- If no FILE is given, or it is `-`, the image is read from standard input. Only PNG is supported; convert other formats first, or use the library.
+
+## Library
+
+| Operation | Python | Rust |
+|---|---|---|
+| Make a symbol from text | `RCQR1.from_text(text)` | `RCQR1::from_text(text)` |
+| … with options | `RCQR1.from_text(text, palette, error_correction, version, mask)` | `RCQR1::from_text_with(text, &RCQR1Options { .. })` |
+| … from bytes | `RCQR1.from_bytes(data, ...)` | `RCQR1::from_bytes(data, &options)` |
+| … from segments | `RCQR1.from_segments(segments, ...)` | `RCQR1::from_segments(segments, &options)` |
+| … from a QR code | `RCQR1(code, palette)` | `RCQR1::new(code, palette)` |
+| Draw as SVG | `to_svg(quiet_zone)` | `to_svg(quiet_zone)` |
+| Draw as pixels | `to_raster(module_size, quiet_zone)` | `to_raster(module_size, quiet_zone)` |
+| Colors of the modules | `colors()` | `colors()` |
+| Read an image | `RCQR1.read(raster)` | `RCQR1::read(&raster)` |
+| Read module colors | `RCQR1.read_colors(colors)` | `RCQR1::read_colors(&colors)` |
+| What was read | `text`, `code`, `layered`, `restored` | `text()`, `code()`, `layered()`, `restored()` |
+| Image from pixels | `Raster(width, height, rgb)` | `Raster::new(width, height, rgb)` |
+| PNG | `Raster.from_png(data)`, `to_png()` | `Raster::from_png(data)`, `to_png()` |
+
+To read an image that is not PNG, decode it with any library and pass its pixels as 8-bit RGB. With Pillow, for example:
+
+```python
+image = Image.open("photo.jpg").convert("RGB")
+reading = RCQR.read(Raster(image.width, image.height, image.tobytes()))
+```
+
+An application that finds symbols by itself can pass the color of each module to `read_colors`.
+
+Python reports input it cannot use (images, colors, text, options) as `ValueError`; Rust returns `rcqr::Error`. The messages are the same, except for failures that only one implementation has. Wrong use of the API, such as a place outside the symbol or a value of the wrong type, raises Python's usual exceptions (`IndexError`, `TypeError`) and panics in Rust where its documentation says so.
+
+The QR code implementation (`QRCode`, `QRSegment`, `QRLocator` in `helpers`) and the codecs it uses know nothing about RCQR and can be used on their own. `QRCode.decode` takes a confidence for each module, for readers with other sources of reliability information.
+
+### Text and character sets
+
+- `from_text` stores the whole text in one segment, in the most compact of the numeric, alphanumeric and byte modes. It does not use Kanji mode or split the text; build segments with `QRSegment` for that.
+- Text beyond ASCII is stored as UTF-8 and announced with ECI 26, as the default character set of ISO/IEC 18004 is ISO 8859-1.
+- When reading, bytes without an ECI are taken as UTF-8 if they are valid UTF-8, and as ISO 8859-1 otherwise. Many generators store UTF-8 without an ECI.
+- ECI 1, 3 (ISO 8859-1), 20 (Shift JIS), 26 (UTF-8) and 27 (ASCII) are supported. For any other, `text` fails and `code` still has the bytes.
+- FNC1 and Structured Append are read and available in `code.segments`. A symbol of a Structured Append sequence is read by itself.
+
+### Limits of image reading
+
+- One symbol is read per image. If there are several, which one is not defined.
+- All three finder patterns have to be visible, as for an ordinary QR code.
+- Rotation, mirroring and moderate perspective are corrected. Curved surfaces are not.
+- The colors are measured once for the whole symbol. If the color of the light changes strongly across it, the layers may not be usable, and the front alone is read.
+- `Raster.from_png` refuses images of more than 2^26 pixels before decompressing them. The limit can be changed (`max_pixels`, `from_png_within`).
+- The time grows with the number of pixels, and with the number of patterns that look like a symbol but cannot be read. Python takes seconds per megapixel. Badly damaged symbols and images made to be slow can take it from ten seconds to minutes even below one megapixel, where Rust takes about a second. Scale large images down first; 4 pixels per module are enough. Applications that read untrusted images should lower the limit on pixels and set a time limit.
+
+## Differences between the implementations
+
+- Rust has a separate `RCQR1Options`; Python has keyword arguments.
+- Rust holds modules in a `Grid`, indexed by `(row, column)`; Python in nested sequences.
+- The PNG files have the same pixels, but not the same bytes.
+- Python's argparse accepts abbreviated long options (`--pal`), a repeated option (the last one counts) and a TEXT such as `-5`; Rust refuses them. Put `--` before a TEXT that starts with `-`. An argument that is not UTF-8 gives exit status 1 in Python and 2 in Rust.
+- Both refuse PNG images that violate the format, but not in every case the same ones. Valid images give the same pixels.
+
+## Tests
+
+Shared test vectors live in `testdata/` (section 9 of the specification). They were produced with the `qrcode` Python package and array flips in NumPy, not with any RCQR implementation.
+
+```
+uv run --with pytest pytest tests     # Python: tests/test_*.py
+cargo test                            # Rust: tests/*.rs
+```

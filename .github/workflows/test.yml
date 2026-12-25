@@ -1,0 +1,67 @@
+name: Test
+
+# The Python and Rust implementations, through nercone-dev/workflows. Runs on pushes to main
+# and on pull requests, and is called from release.yml.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      prebuilt:
+        description: The calling workflow has run the Build, as release.yml does.
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# github.workflow is the caller's name when this runs from workflow_call; "-test-" keeps
+# this group apart from the caller's.
+concurrency:
+  group: ${{ github.workflow }}-test-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # What the tests work on (nercone-dev/workflows, docs/build.md). In a run for a release,
+  # release.yml has built it.
+  build:
+    name: Build
+    if: ${{ !inputs.prebuilt }}
+    uses: nercone-dev/workflows/.github/workflows/build.yml@main
+    with:
+      build-rust: true
+      build-python: true
+
+  test:
+    name: Test
+    needs: build
+    if: ${{ !cancelled() && (needs.build.result == 'success' || needs.build.result == 'skipped') }}
+    # security-events: write is for test-codeql, which uploads to code scanning.
+    permissions:
+      contents: read
+      security-events: write
+    uses: nercone-dev/workflows/.github/workflows/test.yml@main
+    with:
+      # Instead of GitHub's default setup, which cannot leave out tests.
+      test-codeql: true
+      codeql-languages: actions,python,rust
+      codeql-paths-ignore: |
+        testdata
+        tests
+      test-python: true
+      python-versions: "3.8 3.9 3.10 3.11 3.12 3.13 3.14 3.15"
+      # The wheel of the Build, in dist/. It is built once, with a current Python: setuptools 77,
+      # which reads license = "MIT", does not run on Python 3.8 (.docs/design.md).
+      python-package: true
+      # The tests against the wheel, then its command line tool end to end.
+      python-test-command: |
+        wheel="$(ls dist/*.whl)"
+        uv run --isolated --no-project --with "$wheel" --with pytest pytest tests
+        uv run --isolated --no-project --with "$wheel" rcqr generate -f png https://nercone.dev/ \
+          | uv run --isolated --no-project --with "$wheel" rcqr inspect
+      test-rust: true
+      test-rust-deny: true
+      test-osv: true

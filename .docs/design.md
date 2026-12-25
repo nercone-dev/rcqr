@@ -1,0 +1,81 @@
+# Design notes
+
+Decisions about the format and the implementations, with the reasons and the alternatives that were not taken.
+
+## Format
+
+### Opacity and order are fixed
+
+The reader derives the four mixed colors from the three primaries and the background (spec/v1.md section 5). That only works if it knows the opacity and the order of the layers. They could have been free, with the reader estimating them, but the three finder corners show single layers only, so there would be nothing certain to estimate them from.
+
+### Contrast is measured as gamma-encoded luma, at most 1/3
+
+The first example of an RCQR (now the palette Vivid) was read by Apple's Vision framework, but not by ZXing-C++ or OpenCV. The composite of all three layers has a luma of 143, while the middle between its background and its front is 139.5, so readers that split there see dark modules where there are none.
+
+Scaling the layers down in steps showed that the largest ratio `t` in gamma-encoded luma predicts whether a reader works, for light and dark backgrounds alike. The ratio in linear light, which print quality standards use, does not: 0.28 failed on a dark background while 0.58 worked on a light one. Software readers work on gamma-encoded pixels.
+
+| Level (dark background) | Largest `t` | ZXing-C++ | OpenCV | jsQR | Smallest distance between composites |
+|---:|---:|---:|---:|---:|---:|
+| 100 (Vivid) | 0.518 | 18/36 | 12/36 | 27/36 | 30.6 |
+| 90 | 0.442 | 33/36 | 26/36 | 34/36 | 30.0 |
+| 80 | 0.364 | 36/36 | 29/36 | 36/36 | 26.3 |
+| 75 (Dark) | 0.325 | 36/36 | 30/36 | 36/36 | 23.8 |
+| 60 | 0.211 | 36/36 | 36/36 | 36/36 | 16.5 |
+
+Lower contrast of the layers helps ordinary readers and hurts RCQR readers, which have to tell the composites apart. 1/3 is where ZXing-C++ and jsQR read everything with some margin.
+
+### No composite may exceed 2/3
+
+At first any `t` below 1 was allowed. A reader has to drop calibration modules that damage has turned into the front, and with a composite close to the front it cannot tell the two apart: of random palettes, some with `t` above 1/2 were not read even without damage. With the limit of 2/3, the reader drops what is within 1/6 of the way from the front, and all of 390 random palettes were read.
+
+### The default colors
+
+The palettes follow the author's design system, where each color has levels from 0 (black) over 100 (the base color) to 200 (white), mixed in OKLab. All three layers have the same level, and only the level differs between palettes. Level 75 is the design system's "normal" brightness. Level 110 is the first in steps of 5 whose `t` is below 1/3 on white.
+
+Colors chosen only for the largest distance between composites reach a distance of 40 at the same contrast, but the red becomes pink and the green turquoise. The names of the layers would no longer describe them.
+
+### At least four dark and four light calibration modules
+
+One of each would be enough in theory, but a single damaged module would then make the colors unmeasurable. Version 2 and up always have 4 dark and 6 light ones because of the alignment pattern, so 4 is the largest number that restricts only version 1.
+
+### No version marker
+
+The symbol does not say that it is an RCQR, or which version. Any marker would take data capacity or change the QR code, and a reader can tell from the calibration modules whether there are layers.
+
+## Reading
+
+### Groups are decided as a whole
+
+Voting (each module's own value, plus one vote per light partner) was the first idea. It fails when damage looks like a valid color: a spot in the background color claims that three other modules are light. Comparing whole combinations of values also uses the fact that a front or a composite in one place has to fit the others.
+
+### The cap on the distance follows the noise
+
+With the cap at the distance of the two closest references, every wrong module costs the same, which suits clean images with spots. In a noisy photograph it is harmful: the front is still clearly different from the rest, but counts no more than the faint difference between two composites, and reconciliation made things worse than the front alone (0 wrong modules became 49 in one test image). The cap is therefore at least 16 times the median of the squared distances of all modules to their nearest reference.
+
+The median matters: with the 80th percentile, foreign spots over more than 20% of the area counted as noise, and the rate of symbols read fell from 100% to 1% between 18% and 24% of the area.
+
+### Generalized minimum distance decoding
+
+A module that reconciliation is unsure of is worth more as an erasure than as an error. There is no threshold for "unsure" that suits every symbol, so each block is tried with 0, 2, 4, ... of its least certain codewords erased, and the result that changes the least certainty is used. This is Forney's generalized minimum distance decoding.
+
+With as many erasures as check symbols, any block decodes to something. Two check symbols are therefore always kept (`ERASURE_RESERVE`), or more where ISO/IEC 18004 reserves more. In the 1,800 damaged symbols of the measurements, none was read with wrong content; in an audit with 15 to 45% of the area damaged, far beyond the capacity, it was 3 of 2.84 million.
+
+### Finding the symbol
+
+- A pixel counts as dark from `t = 0.6`, not 0.5, as composites may lie at the middle. 0.75 and 0.45 are tried afterwards.
+- Version 1 has no alignment pattern, and the fourth corner guessed from three finder patterns is wrong under perspective. It is then moved to where the modules are most uniform, which needs no pattern and also serves symbols whose alignment pattern is damaged.
+- An image full of false finder patterns must not take excessive time. Candidates are looked up by cells of 32 pixels while scanning (comparing with all of them made the time grow with the square of the number of pixels), only the 12 crossed most often are combined, at most 10 triples are tried per threshold and polarity, and a triple is dropped before the expensive search for the fourth corner if the timing patterns do not have about the right number of changes.
+- The distance of two finder patterns has to be 9 modules, not the 14 of version 1: the module size is measured along the axes of the image, which makes it look larger by a factor of 1.41 at 45 degrees.
+
+## Implementations
+
+- The QR code implementation is part of the project. Existing libraries take a matrix of bits, or an image, but not a confidence per module, and that is what makes the layers useful to the error correction.
+- `segno` 1.6.6, tried as a reference for test vectors, adds a zero byte before the padding codewords. Its symbols can be read, but differ from those of `qrcode` and of this project, which follow the standard.
+- Python has no dependencies, so it has its own PNG reader and writer on top of `zlib`. Rust uses the `png` crate, as its standard library has no Deflate.
+- Kanji mode needs Shift JIS, which Rust's standard library does not have; `encoding_rs` provides it. Python uses `cp932`, which has the same extensions of JIS X 0208 as the Shift JIS of the WHATWG Encoding Standard that `encoding_rs` implements. The two differ in the bytes A0 and FD to FF and in a few characters that only resemble the ones in the set (such as ¢ and ‖); Python refuses those too. The results were compared for every one- and two-byte sequence and every character of the Basic Multilingual Plane.
+- Colors are compared as integers in units of 1/8, so both implementations decide alike. Only the geometry uses floating-point numbers.
+- `penalty` counts light modules beside the finder-like pattern in the quiet zone too. Implementations differ in this; it only affects which mask is chosen, and any mask is valid.
+
+## Source layout and build backend
+
+As in [FWID](https://github.com/nercone-dev/fwid), the Python package is in `src` itself, next to the Rust crate, so that both implementations have the same layout. setuptools maps `src` to the import name `rcqr` with `package-dir`; uv_build and hatchling cannot, or not in an editable install. Building from source needs a Python that current setuptools supports, but the wheel runs on Python 3.8 and later. The reasons are given in FWID's `.docs/design.md`.

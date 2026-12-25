@@ -1,0 +1,58 @@
+name: Release
+
+# Runs for a vX.Y.Z tag that is pushed or a release that is published: the Build, the tests of
+# test.yml, then nercone-dev/workflows' release, which commits the version of both
+# implementations, and publishes the Python package to PyPI, the Rust crate to crates.io and
+# the Python package to the GitHub release.
+
+on:
+  push:
+    tags: ["v*"]
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.release.tag_name || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  # Everything this run tests and releases, with the version of the tag written into it
+  # (nercone-dev/workflows, docs/build.md). Its output skip is "true" when another run handles
+  # the release (the push of a tag whose release is published), or it is a prerelease.
+  build:
+    name: Build
+    uses: nercone-dev/workflows/.github/workflows/build.yml@main
+    with:
+      version-files: pyproject.toml Cargo.toml
+      build-rust: true
+      build-rust-crates: true
+      build-python: true
+
+  test:
+    name: Test
+    needs: build
+    if: needs.build.outputs.skip != 'true'
+    # What test.yml's test job asks for (security-events: write is for CodeQL).
+    permissions:
+      contents: read
+      security-events: write
+    uses: ./.github/workflows/test.yml
+
+  release:
+    name: Release
+    needs: [build, test]
+    permissions:
+      contents: write
+    uses: nercone-dev/workflows/.github/workflows/release.yml@main
+    with:
+      version: true
+      publish-rust: true
+      publish-python: true
+      package: true
+      release-files: python/*
+    secrets:
+      CRATES_IO_API_TOKEN: ${{ secrets.CRATES_IO_API_TOKEN }}
+      PYPI_API_TOKEN: ${{ secrets.PYPI_API_TOKEN }}

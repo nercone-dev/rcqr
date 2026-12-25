@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=84.2.1"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rcqr"
+version = "0.1.0"
+description = "QR Code, but more reliable with colors"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.8"
+dependencies = []
+
+[project.urls]
+'GitHub' = 'https://github.com/nercone-dev/rcqr/'
+
+[project.scripts]
+rcqr = "rcqr.cli:main"
+
+# The Python sources are in src itself, next to the Rust sources, and import as rcqr.
+[tool.setuptools]
+package-dir = { "rcqr" = "src", "rcqr.helpers" = "src/helpers", "rcqr.versions" = "src/versions" }
+packages = ["rcqr", "rcqr.helpers", "rcqr.versions"]
+
+[tool.setuptools.package-data]
+rcqr = ["py.typed"]

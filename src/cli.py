@@ -1,0 +1,344 @@
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+from abc import ABC, abstractmethod
+from typing import ClassVar, Dict, Iterator, List, Optional, Sequence, Tuple, Type
+
+from .helpers import QRCode, QRErrorCorrection, Raster
+from .helpers.raster import RGB
+from .versions import RCQR1, RCQR1Palette
+
+class CLIVersion(ABC):
+    """What the command line needs from one RCQR version.
+
+    The options shared by every version (--spec, --format, --output,
+    --error-correction, --qr-version, --quiet-zone, --module-size) belong to
+    CLI. A version adds only what is its own: its generate options, and the
+    lines inspect prints for it.
+    """
+
+    VERSION: ClassVar[int]
+
+    @classmethod
+    @abstractmethod
+    def add_generate_arguments(cls, parser: argparse.ArgumentParser) -> List[argparse.Action]:
+        """Adds this version's generate options and returns them.
+
+        Each option's dest must start with "v<VERSION>_" so that versions
+        never share a dest.
+        """
+
+    @classmethod
+    @abstractmethod
+    def generate(cls, args: argparse.Namespace, text: str, format: str) -> Tuple[bytes, Optional[str]]:
+        """The image of a symbol for text, and a warning about it if there is
+        one; raises ValueError on failure."""
+
+    @classmethod
+    @abstractmethod
+    def read(cls, raster: Raster) -> str:
+        """The text of the symbol in an image; raises ValueError on failure."""
+
+    @classmethod
+    @abstractmethod
+    def describe(cls, raster: Raster) -> List[Tuple[str, str]]:
+        """Returns (label, value) lines for the symbol in an image; raises ValueError on failure."""
+
+class CLIVersion1(CLIVersion):
+    VERSION: ClassVar[int] = RCQR1.VERSION
+    PALETTES: ClassVar[Dict[str, RCQR1Palette]] = {
+        "dark": RCQR1Palette.DARK,
+        "light": RCQR1Palette.LIGHT,
+        "vivid": RCQR1Palette.VIVID,
+    }
+
+    @classmethod
+    def add_generate_arguments(cls, parser: argparse.ArgumentParser) -> List[argparse.Action]:
+        group = parser.add_argument_group("RCQR v1 options")
+        # A mutually exclusive group cannot have a title, so it goes in a titled group.
+        colors = group.add_mutually_exclusive_group()
+        return [
+            colors.add_argument("-p", "--palette", dest="v1_palette", choices=tuple(cls.PALETTES), default=None,
+                                help="named colors (default: dark)"),
+            colors.add_argument("--colors", dest="v1_colors", nargs=5, type=CLI.color, default=None,
+                                metavar=("FRONT", "BACKGROUND", "RED", "GREEN", "BLUE"),
+                                help="colors as six hexadecimal digits each, with or without #"),
+        ]
+
+    @classmethod
+    def palette(cls, args: argparse.Namespace) -> RCQR1Palette:
+        if args.v1_colors is not None:
+            front, background, *layers = args.v1_colors
+            return RCQR1Palette(front, background, layers)
+        return cls.PALETTES[args.v1_palette or "dark"]
+
+    @classmethod
+    def generate(cls, args: argparse.Namespace, text: str, format: str) -> Tuple[bytes, Optional[str]]:
+        palette = cls.palette(args)
+        symbol = RCQR1.from_text(text, palette, QRErrorCorrection[args.error_correction], args.qr_version)
+        if format == "png":
+            size = args.module_size if args.module_size is not None else RCQR1.DEFAULT_MODULE_SIZE
+            image = symbol.to_raster(size, args.quiet_zone).to_png()
+        else:
+            image = symbol.to_svg(args.quiet_zone).encode("ascii")
+        warning = None if palette.compatible else "the contrast of these colors is too low for some QR code readers"
+        return image, warning
+
+    @classmethod
+    def read(cls, raster: Raster) -> str:
+        return RCQR1.read(raster).text
+
+    @classmethod
+    def describe(cls, raster: Raster) -> List[Tuple[str, str]]:
+        reading = RCQR1.read(raster)
+        code = reading.code
+        # A symbol that was read is shown even if its text does not decode.
+        try:
+            text = CLI.printable(reading.text)
+        except ValueError as e:
+            text = f"{e} ({code.data.hex()})"
+        return [
+            ("Layers", "read" if reading.layered else "not read"),
+            ("QR version", f"{code.version} ({code.size}x{code.size})"),
+            ("Correction", code.error_correction.name),
+            ("Mask", str(code.mask)),
+            ("Restored", f"{reading.restored} of {code.size * code.size} modules"),
+            ("Text", text),
+        ]
+
+class CLI:
+    # Every supported version, oldest first. The last one is the default.
+    VERSIONS: ClassVar[Tuple[Type[CLIVersion], ...]] = (CLIVersion1,)
+    FORMATS: ClassVar[Tuple[str, ...]] = ("svg", "png")
+    LABEL_WIDTH: ClassVar[int] = 13
+
+    @staticmethod
+    def latest() -> Type[CLIVersion]:
+        return CLI.VERSIONS[-1]
+
+    @staticmethod
+    def version(number: int) -> Type[CLIVersion]:
+        for version in CLI.VERSIONS:
+            if version.VERSION == number:
+                return version
+        raise ValueError(f"unknown RCQR version: {number}")
+
+    @staticmethod
+    def integer(text: str) -> int:
+        # ASCII digits after an optional plus sign only: int() would also take
+        # "3_2", surrounding spaces and non-ASCII digits, which the Rust tool refuses.
+        digits = (text[1:] if text.startswith("+") else text).lstrip("0") or text[-1:]
+        if not (digits.isascii() and digits.isdigit() and len(digits) <= 9):
+            raise argparse.ArgumentTypeError(f"invalid integer: {text!r}")
+        return int(digits)
+
+    @staticmethod
+    def positive_integer(text: str) -> int:
+        value = CLI.integer(text)
+        if value < 1:
+            raise argparse.ArgumentTypeError("must be 1 or greater")
+        return value
+
+    @staticmethod
+    def qr_version(text: str) -> int:
+        value = CLI.integer(text)
+        if not QRCode.MIN_VERSION <= value <= QRCode.MAX_VERSION:
+            raise argparse.ArgumentTypeError("must be 1 to 40")
+        return value
+
+    @staticmethod
+    def color(text: str) -> RGB:
+        digits = text[1:] if text.startswith("#") else text
+        if len(digits) != 6 or any(c not in "0123456789abcdefABCDEF" for c in digits):
+            raise argparse.ArgumentTypeError(f"invalid color: {text!r}")
+        r, g, b = bytes.fromhex(digits)
+        return r, g, b
+
+    @staticmethod
+    def printable(text: str) -> str:
+        """text with control characters escaped, so that a symbol cannot send any to the terminal."""
+        return "".join(f"\\x{ord(c):02x}" if ord(c) < 0x20 or 0x7F <= ord(c) < 0xA0 else c for c in text)
+
+    @staticmethod
+    def add_spec_argument(parser: argparse.ArgumentParser) -> None:
+        numbers = [version.VERSION for version in CLI.VERSIONS]
+        parser.add_argument("-s", "--spec", type=CLI.integer, choices=numbers, default=CLI.latest().VERSION, metavar="VERSION",
+                            help="RCQR specification version: %s (default: %d, the latest)"
+                                 % (", ".join(map(str, numbers)), CLI.latest().VERSION))
+
+    @staticmethod
+    def parser() -> Tuple[argparse.ArgumentParser, Dict[int, List[argparse.Action]]]:
+        """Returns the parser and, for each version, the generate options it added."""
+        parser = argparse.ArgumentParser(prog="rcqr", description="Generate and read RCQRs (QR codes with colored layers).")
+        sub = parser.add_subparsers(dest="command", metavar="COMMAND")
+        sub.required = True
+
+        gen = sub.add_parser("generate", aliases=("g",), help="generate an RCQR")
+        CLI.add_spec_argument(gen)
+        gen.add_argument("text", nargs="?", default="-", metavar="TEXT",
+                         help="the text to encode; read from standard input, without its last line break, if omitted or '-'")
+        gen.add_argument("-f", "--format", choices=CLI.FORMATS, default=None,
+                         help="image format (default: png if the output file ends in .png, otherwise svg)")
+        gen.add_argument("-o", "--output", default=None, metavar="FILE", help="file to write (default: standard output)")
+        gen.add_argument("-e", "--error-correction", choices=[level.name for level in QRErrorCorrection], default="M",
+                         help="error correction level of the QR code (default: M)")
+        gen.add_argument("--qr-version", type=CLI.qr_version, default=None, metavar="NUMBER",
+                         help="QR code version, 1 to 40 (default: the smallest that fits)")
+        gen.add_argument("-q", "--quiet-zone", type=CLI.integer, default=4, metavar="MODULES",
+                         help="width of the margin in modules (default: 4)")
+        gen.add_argument("-m", "--module-size", type=CLI.positive_integer, default=None, metavar="PIXELS",
+                         help="size of a module in a png image (default: 8)")
+        options = {version.VERSION: version.add_generate_arguments(gen) for version in CLI.VERSIONS}
+        gen.set_defaults(run=CLI.generate, command_parser=gen)
+
+        for name, alias, run, description in (
+                ("read", "r", CLI.read, "print the text of RCQRs and QR codes"),
+                ("inspect", "i", CLI.inspect, "show the contents of RCQRs and QR codes")):
+            command = sub.add_parser(name, aliases=(alias,), help=description)
+            CLI.add_spec_argument(command)
+            command.add_argument("files", nargs="*", metavar="FILE",
+                                 help="PNG images; one is read from standard input if omitted or '-'")
+            command.set_defaults(run=run, command_parser=command)
+        return parser, options
+
+    @staticmethod
+    def standard_input() -> bytes:
+        if sys.stdin is None:
+            raise ValueError("standard input is closed")
+        return sys.stdin.buffer.read()
+
+    @staticmethod
+    def write(data: bytes) -> None:
+        if sys.stdout is None:
+            raise ValueError("standard output is closed")
+        sys.stdout.buffer.write(data)
+
+    @staticmethod
+    def format_of(args: argparse.Namespace) -> str:
+        if args.format is not None:
+            return args.format
+        return "png" if args.output is not None and args.output.lower().endswith(".png") else "svg"
+
+    @staticmethod
+    def check_generate(args: argparse.Namespace, options: Dict[int, List[argparse.Action]]) -> Optional[str]:
+        """Returns why the generate options do not fit together, or None if they do."""
+        version = CLI.version(args.spec)
+        if args.module_size is not None and CLI.format_of(args) != "png":
+            return "-m/--module-size is only for png images"
+        for number, actions in options.items():
+            if number == version.VERSION:
+                continue
+            for action in actions:
+                if getattr(args, action.dest) != action.default:
+                    return f"{'/'.join(action.option_strings)} is not available in RCQR v{version.VERSION}"
+        return None
+
+    @staticmethod
+    def generate(args: argparse.Namespace) -> int:
+        text = args.text
+        if text == "-":
+            try:
+                text = CLI.standard_input().decode("utf-8")
+            except UnicodeDecodeError:
+                raise ValueError("standard input is not UTF-8") from None
+            if text.endswith("\n"):
+                text = text[:-2] if text.endswith("\r\n") else text[:-1]
+        image, warning = CLI.version(args.spec).generate(args, text, CLI.format_of(args))
+        if warning is not None:
+            print(f"rcqr: warning: {warning}", file=sys.stderr)
+        if args.output is None:
+            CLI.write(image)
+            return 0
+        try:
+            with open(args.output, "wb") as file:
+                file.write(image)
+        except OSError:
+            raise ValueError(f"{args.output}: cannot write the file") from None
+        return 0
+
+    @staticmethod
+    def rasters(files: Sequence[str]) -> Iterator[Tuple[str, Optional[Raster]]]:
+        """The images in files; None for one that cannot be read, after reporting it."""
+        for name in files or ["-"]:
+            try:
+                if name == "-":
+                    data = CLI.standard_input()
+                else:
+                    with open(name, "rb") as file:
+                        data = file.read()
+                yield name, Raster.from_png(data)
+            except OSError:
+                print(f"rcqr: {name}: cannot read the file", file=sys.stderr)
+                yield name, None
+            except ValueError as e:
+                print(f"rcqr: {name}: {e}", file=sys.stderr)
+                yield name, None
+
+    @staticmethod
+    def read(args: argparse.Namespace) -> int:
+        version = CLI.version(args.spec)
+        status = 0
+        for name, raster in CLI.rasters(args.files):
+            if raster is None:
+                status = 1
+                continue
+            try:
+                text = version.read(raster)
+            except ValueError as e:
+                print(f"rcqr: {name}: {e}", file=sys.stderr)
+                status = 1
+                continue
+            CLI.write(text.encode("utf-8") + b"\n")
+        return status
+
+    @staticmethod
+    def inspect(args: argparse.Namespace) -> int:
+        version = CLI.version(args.spec)
+        status = 0
+        for i, (name, raster) in enumerate(CLI.rasters(args.files)):
+            if i > 0:
+                CLI.write(b"\n")
+            if raster is None:
+                status = 1
+                continue
+            try:
+                lines = [("Version", str(version.VERSION))] + version.describe(raster)
+            except ValueError as e:
+                print(f"rcqr: {name}: {e}", file=sys.stderr)
+                status = 1
+                continue
+            for label, value in lines:
+                CLI.write(f"{label + ':':<{CLI.LABEL_WIDTH}}{value}\n".encode("utf-8"))
+        return status
+
+    @staticmethod
+    def main(argv: Optional[Sequence[str]] = None) -> None:
+        parser, options = CLI.parser()
+        args = parser.parse_args(argv)
+        if args.run is CLI.generate:
+            problem = CLI.check_generate(args, options)
+            if problem is not None:
+                args.command_parser.error(problem)
+        try:
+            code = args.run(args)
+            # Flushed here, so that a closed pipe is seen here and not at exit.
+            if sys.stdout is not None:
+                sys.stdout.flush()
+        except ValueError as e:
+            print(f"rcqr: {e}", file=sys.stderr)
+            code = 1
+        except BrokenPipeError:
+            # As the Python documentation (signal module, "Note on SIGPIPE")
+            # advises: send the rest of the output nowhere, so that the flush
+            # at exit does not fail again. Either stream may be the closed one.
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            for stream in (sys.stdout, sys.stderr):
+                os.dup2(devnull, stream.fileno())
+            os.close(devnull)
+            code = 1
+        sys.exit(code)
+
+def main(argv: Optional[Sequence[str]] = None) -> None:
+    CLI.main(argv)

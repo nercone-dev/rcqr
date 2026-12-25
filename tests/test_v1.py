@@ -1,0 +1,211 @@
+"""RCQR version 1, against spec/v1.md."""
+
+import random
+import xml.etree.ElementTree as ElementTree
+from pathlib import Path
+from typing import Iterator, List, Tuple
+
+import pytest
+
+from rcqr import RCQR, RCQR1, QRCode, QRErrorCorrection, QRSegment, Raster, RCQR1Palette, RCQRBase
+from rcqr.helpers import QRLocator
+
+RGB = Tuple[int, int, int]
+TESTDATA = Path(__file__).parent.parent / "testdata"
+PALETTES = [RCQR1Palette.DARK, RCQR1Palette.LIGHT, RCQR1Palette.VIVID]
+FOREIGN: RGB = (150, 110, 60)
+
+def rows(name: str) -> Iterator[Tuple[str, int, QRErrorCorrection, int, List[str]]]:
+    for line in (TESTDATA / name).read_text(encoding="utf-8").splitlines():
+        if line and not line.startswith("#"):
+            text, version, level, mask, modules = line.split("\t")
+            size = int(version) * 4 + 17
+            yield text, int(version), QRErrorCorrection[level], int(mask), [modules[i * size:(i + 1) * size] for i in range(size)]
+
+def painted(modules: List[str], palette: RCQR1Palette) -> List[List[RGB]]:
+    return [[palette.front if m == "F" else FOREIGN if m == "X" else palette.color(int(m)) for m in row] for row in modules]
+
+@pytest.mark.parametrize("row", list(rows("vectors.tsv")), ids=lambda row: f"{row[1]}-{row[2].name}-{row[3]}")
+def test_vectors(row: Tuple[str, int, QRErrorCorrection, int, List[str]]) -> None:
+    text, version, level, mask, modules = row
+    symbol = RCQR1.from_text(text, None, level, version, mask)
+    shown = [["F" if symbol.layers(r, c) is None else str(symbol.layers(r, c)) for c in range(symbol.size)] for r in range(symbol.size)]
+    assert shown == [list(line) for line in modules]
+    for palette in PALETTES:
+        reading = RCQR1.read_colors(painted(modules, palette))
+        assert (reading.text, reading.layered) == (text, True)
+        assert (reading.code.version, reading.code.error_correction, reading.code.mask) == (version, level, mask)
+
+@pytest.mark.parametrize("row", list(rows("damaged.tsv")), ids=lambda row: f"{row[1]}-{row[2].name}-{row[3]}")
+def test_damaged_symbols_are_restored(row: Tuple[str, int, QRErrorCorrection, int, List[str]]) -> None:
+    text, version, _, _, modules = row
+    with pytest.raises(ValueError):
+        QRCode.decode([[m == "F" for m in line] for line in modules])
+    reading = RCQR1.read_colors(painted(modules, RCQR1Palette.DARK))
+    assert (reading.text, reading.layered) == (text, True)
+    assert reading.restored > 0
+
+# Section 4: composites in the order red, green, blue at half opacity, and their contrast.
+def test_palettes() -> None:
+    for palette in PALETTES:
+        for layers in range(8):
+            color = [float(v) for v in palette.background]
+            for i in range(3):
+                if layers >> i & 1:
+                    color = [(c + v) / 2 for c, v in zip(color, palette.layers[i])]
+            assert all(abs(a - b) <= 0.5 for a, b in zip(palette.color(layers), color))
+        ratios = palette.ratios()
+        assert ratios[0] == 0 and all(0 < ratio < 1 for ratio in ratios[1:])
+    assert [round(max(p.ratios()), 3) for p in PALETTES] == [0.325, 0.316, 0.518]
+    assert [p.compatible for p in PALETTES] == [True, True, False]
+    assert RCQR1.from_text("a").palette == RCQR1Palette.DARK
+
+def test_invalid_palettes_are_rejected() -> None:
+    white, black, red = (255, 255, 255), (0, 0, 0), (200, 0, 0)
+    for front, background, layers in (
+            (white, white, [red, red, red]), (white, black, [red, (0, 200, 0)]), (white, black, [black, red, red]),
+            ((128, 128, 128), (200, 200, 200), [white, white, white]), ((256, 0, 0), black, [red, red, red]),
+            (white, black, [(1, 0, 0), (2, 0, 0), (4, 0, 0)]), (white, black, [(250, 250, 250), (250, 250, 200), (250, 200, 250)])):
+        with pytest.raises(ValueError):
+            RCQR1Palette(front, background, layers)
+
+# Section 3.1: in the corners, only one layer is ever visible.
+def test_calibration_modules_show_one_layer() -> None:
+    assert len(RCQR1.calibration_modules(21)) == 31
+    for text in ("a", "https://nercone.dev/", "x" * 200):
+        symbol = RCQR1.from_text(text)
+        last = symbol.size - 1
+        for r, c in RCQR1.calibration_modules(symbol.size):
+            assert symbol.layers(r, c) in (0, 2)
+            assert symbol.layers(r, last - c) in (0, 4)
+            assert symbol.layers(last - r, c) in (0, 1)
+
+def test_calibration_modules_always_suffice_from_version_2() -> None:
+    for version in range(2, 41):
+        size = QRCode.size_of(version)
+        function = QRCode.function_modules(version)
+        seen = [function[size - 1 - r][size - 1 - c] for r, c in RCQR1.calibration_modules(size)]
+        assert (seen.count(True), seen.count(False)) == (4, 6)
+
+def test_symbols_without_calibration_are_rejected() -> None:
+    code = QRCode.encode([QRSegment.byte(b"a")], QRErrorCorrection.L, 1)
+    for value in (True, False):
+        modules = [[value if r > 12 and c > 12 else m for c, m in enumerate(row)] for r, row in enumerate(code.modules)]
+        with pytest.raises(ValueError):
+            RCQR1(QRCode(1, QRErrorCorrection.L, 0, modules, code.segments))
+
+def test_every_alias_and_interface() -> None:
+    assert RCQR is RCQR1 and issubclass(RCQR1, RCQRBase) and RCQR1.VERSION == 1
+
+# Section 2: the front above the layers, each at half opacity, in the order red, green, blue.
+def test_svg_structure() -> None:
+    symbol = RCQR1.from_text("https://nercone.dev/")
+    root = ElementTree.fromstring(symbol.to_svg(quiet_zone=2))
+    namespace = "{http://www.w3.org/2000/svg}"
+    assert root.get("viewBox") == "-2 -2 29 29"
+    paths = root.findall(namespace + "path")
+    assert [p.get("fill") for p in paths] == ["#d23337", "#4b8f5c", "#4c71ae", "#ffffff"]
+    assert [p.get("fill-opacity") for p in paths] == ["0.5", "0.5", "0.5", None]
+    rect = root.find(namespace + "rect")
+    assert rect is not None and rect.get("fill") == "#181818"
+
+@pytest.mark.parametrize("palette", PALETTES)
+def test_raster_and_read(palette: RCQR1Palette) -> None:
+    for text in ("", "12345", "こんにちは", "https://nercone.dev/" * 8):
+        symbol = RCQR1.from_text(text, palette)
+        raster = symbol.to_raster(4)
+        assert raster.width == raster.height == (symbol.size + 8) * 4
+        assert raster.pixel(0, 0) == palette.background and raster.pixel(16, 16) == palette.front
+        reading = RCQR1.read(Raster.from_png(raster.to_png()))
+        assert (reading.text, reading.layered, reading.code) == (text, True, symbol.code)
+
+def turned(raster: Raster) -> Raster:
+    pixels = [raster.pixel(x, raster.height - 1 - y) for x in range(raster.width) for y in range(raster.height)]
+    return Raster(raster.height, raster.width, b"".join(map(bytes, pixels)))
+
+def mirrored(raster: Raster) -> Raster:
+    pixels = [raster.pixel(raster.width - 1 - x, y) for y in range(raster.height) for x in range(raster.width)]
+    return Raster(raster.width, raster.height, b"".join(map(bytes, pixels)))
+
+# The module size looks largest at 45 degrees.
+def test_read_version_1_at_45_degrees() -> None:
+    symbol = RCQR1.from_text("45", RCQR1Palette.LIGHT, version=1)
+    source = symbol.to_raster(6)
+    side = source.width * 3 // 2
+    pixels = bytearray()
+    for y in range(side):
+        for x in range(side):
+            dx, dy = (x + 0.5 - side / 2) * 0.5 ** 0.5, (y + 0.5 - side / 2) * 0.5 ** 0.5
+            u, v = int(dx + dy + source.width / 2), int(dy - dx + source.width / 2)
+            inside = 0 <= u < source.width and 0 <= v < source.height
+            pixels += bytes(source.pixel(u, v) if inside else (255, 255, 255))
+    reading = RCQR1.read(Raster(side, side, bytes(pixels)))
+    assert (reading.text, reading.layered) == ("45", True)
+
+def test_read_in_any_orientation() -> None:
+    raster = RCQR1.from_text("orientation").to_raster(3)
+    for _ in range(4):
+        raster = turned(raster)
+        for image in (raster, mirrored(raster)):
+            reading = RCQR1.read(image)
+            assert (reading.text, reading.layered) == ("orientation", True)
+
+# Section 7: ordinary QR codes, of both polarities, are read as such.
+def test_read_ordinary_qr_codes() -> None:
+    code = QRCode.encode([QRSegment.byte(b"ordinary")], QRErrorCorrection.M)
+    for front, background in (((0, 0, 0), (255, 255, 255)), ((255, 255, 255), (0, 0, 0))):
+        side = code.size + 8
+        pixels = bytearray()
+        for y in range(side * 3):
+            for x in range(side * 3):
+                r, c = y // 3 - 4, x // 3 - 4
+                pixels += bytes(front if 0 <= r < code.size and 0 <= c < code.size and code.modules[r][c] else background)
+        reading = RCQR1.read(Raster(side * 3, side * 3, bytes(pixels)))
+        assert (reading.text, reading.layered, reading.restored) == ("ordinary", False, 0)
+
+# Section 5: the colors are measured, so scaled and shifted channels do not matter.
+def test_read_under_colored_light() -> None:
+    symbol = RCQR1.from_text("https://nercone.dev/")
+    colors = [[(40 + r * 7 // 10, 20 + g * 9 // 10, 10 + b // 2) for r, g, b in row] for row in symbol.colors()]
+    reading = RCQR1.read_colors(colors)
+    assert (reading.text, reading.layered, reading.restored) == ("https://nercone.dev/", True, 0)
+
+# Section 6: a damaged module is restored if an undamaged module of its group is light.
+def test_isolated_damage_is_restored_by_the_group() -> None:
+    symbol = RCQR1.from_text("https://nercone.dev/", None, QRErrorCorrection.L)
+    size = symbol.size
+    colors = symbol.colors()
+    references = RCQR1.read_colors(colors).references
+    assert references is not None
+    function = QRCode.function_modules(symbol.code.version)
+    own = symbol.code.modules
+    for row, column in random.Random(1).sample([(r, c) for r in range(size) for c in range(size)], 60):
+        damaged = [list(line) for line in colors]
+        damaged[row][column] = FOREIGN
+        modules, confidence = RCQR1.reconcile(damaged, references, function, own)
+        partners = set(RCQR1.partners(size, row, column)) - {(row, column)}
+        if function[row][column] is not None or any(not own[r][c] for r, c in partners):
+            assert modules[row][column] == own[row][column] and confidence[row][column] > 0
+        else:
+            assert confidence[row][column] == 0
+
+# Section 7: what cannot be corrected is not returned.
+def test_noise_is_not_read() -> None:
+    rnd = random.Random(7)
+    for size in (21, 25, 45):
+        for _ in range(4):
+            with pytest.raises(ValueError):
+                RCQR1.read_colors([[rnd.choice([(255, 255, 255), (24, 24, 24), (117, 38, 40), (50, 84, 58)])
+                                    for _ in range(size)] for _ in range(size)])
+    for raster in (Raster(1, 1, b"\0\0\0"), Raster(90, 70, bytes(rnd.randrange(256) for _ in range(18900)))):
+        with pytest.raises(ValueError):
+            RCQR1.read(raster)
+
+def test_invalid_arguments_are_rejected() -> None:
+    symbol = RCQR1.from_text("a")
+    for call in (lambda: symbol.to_svg(-1), lambda: symbol.to_raster(0), lambda: symbol.to_raster(8, -1),
+                 lambda: symbol.to_raster(1000), lambda: RCQR1.from_text("a", mask=8), lambda: RCQR1.from_text("a", version=41),
+                 lambda: RCQR1.read_colors([]), lambda: RCQR1.read_colors([[(0, 0, 256)] * 21] * 21), lambda: RCQR1.read_colors([[(0, 0)] * 21] * 21), lambda: RCQR1.read_colors([[(0, 0, 0)] * 20] * 21),
+                 lambda: QRLocator(symbol.to_raster(1), False, 1.0)):
+        with pytest.raises(ValueError):
+            call()
