@@ -79,6 +79,8 @@ Text:        https://nercone.dev/
 | Image from pixels | `Raster(width, height, rgb)` | `Raster::new(width, height, rgb)` |
 | PNG | `Raster.from_png(data)`, `to_png()` | `Raster::from_png(data)`, `to_png()` |
 
+An SVG image has one `path` for each layer and one for the front. In each, modules that share edges are merged into one shape; modules that only touch at a corner stay apart.
+
 To read an image that is not PNG, decode it with any library and pass its pixels as 8-bit RGB. With Pillow, for example:
 
 ```python

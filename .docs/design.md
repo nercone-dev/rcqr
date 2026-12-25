@@ -67,6 +67,17 @@ With as many erasures as check symbols, any block decodes to something. Two chec
 - An image full of false finder patterns must not take excessive time. Candidates are looked up by cells of 32 pixels while scanning (comparing with all of them made the time grow with the square of the number of pixels), only the 12 crossed most often are combined, at most 10 triples are tried per threshold and polarity, and a triple is dropped before the expensive search for the fourth corner if the timing patterns do not have about the right number of changes.
 - The distance of two finder patterns has to be 9 modules, not the 14 of version 1: the module size is measured along the axes of the image, which makes it look larger by a factor of 1.41 at 45 degrees.
 
+## Drawing
+
+### Modules that share edges become one shape in SVG
+
+The path of a layer used to have one rectangle per horizontal run of modules. In a vector editor, a layer then falls apart into strips. Each layer is now drawn along the outlines of its shapes, which also took `docs/example.svg` from 8,924 to 5,030 bytes.
+
+- Modules that only touch at a corner stay separate shapes. They share no edge, so a vector editor that unites the rectangles leaves them apart too.
+- Outlines of holes run the other way around than those of shapes, so the image does not depend on the fill rule.
+- A layer stays a single `path`. One element per shape would look the same, as shapes of a layer do not overlap, but would repeat the color and opacity each time.
+- Layers are not merged with each other. That would need one shape per composite color, and the file would no longer show the layers of the specification.
+
 ## Implementations
 
 - The QR code implementation is part of the project. Existing libraries take a matrix of bits, or an image, but not a confidence per module, and that is what makes the layers useful to the error correction.

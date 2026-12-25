@@ -469,18 +469,51 @@ impl RCQR1 {
         format!("#{r:02x}{g:02x}{b:02x}")
     }
 
-    /// SVG path data that covers the `true` cells of `grid`, one rectangle per horizontal run.
+    /// SVG path data that covers the `true` cells of `grid`, one outline per
+    /// group of cells that share edges and one per hole in a group. Holes that
+    /// touch at a corner count as one.
+    ///
+    /// Outlines keep the cells on their right, so holes run the other way
+    /// around and stay empty under either fill rule.
     fn path(grid: &Grid<bool>) -> String {
+        let size = grid.size() as isize;
+        let filled = |x: isize, y: isize| {
+            (0..size).contains(&x) && (0..size).contains(&y) && grid[(y as usize, x as usize)]
+        };
         let mut out = String::new();
-        for y in 0..grid.size() {
-            let mut x = 0;
-            for run in grid.row(y).chunk_by(|a, b| a == b) {
-                let width = run.len();
-                if run[0] {
-                    // Writing to a String cannot fail.
-                    let _ = write!(out, "M{x} {y}h{width}v1h-{width}z");
+        let mut traced = Grid::new(grid.size(), false);
+        for top in 0..size {
+            for left in 0..size {
+                // Every outline has an upper edge, and the first one found starts at a corner.
+                if !filled(left, top)
+                    || filled(left, top - 1)
+                    || traced[(top as usize, left as usize)]
+                {
+                    continue;
                 }
-                x += width;
+                // Writing to a String cannot fail.
+                let _ = write!(out, "M{left} {top}");
+                let (mut x, mut y, mut dx, mut dy, mut length) = (left, top, 1, 0, 0);
+                loop {
+                    if dx == 1 {
+                        traced[(y as usize, x as usize)] = true;
+                    }
+                    (x, y, length) = (x + dx, y + dy, length + 1);
+                    let turn = if !filled(x + (dx - dy - 1) / 2, y + (dx + dy - 1) / 2) {
+                        (-dy, dx)
+                    } else if filled(x + (dx + dy - 1) / 2, y + (dy - dx - 1) / 2) {
+                        (dy, -dx)
+                    } else {
+                        continue;
+                    };
+                    if (x, y, turn) == (left, top, (1, 0)) {
+                        break;
+                    }
+                    let command = if dx == 0 { 'v' } else { 'h' };
+                    let _ = write!(out, "{command}{}", length * (dx + dy));
+                    ((dx, dy), length) = (turn, 0);
+                }
+                out.push('z');
             }
         }
         out

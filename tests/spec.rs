@@ -262,6 +262,131 @@ fn noise_is_not_read() {
     }
 }
 
+/// The corners of each subpath of path data made of M, h, v and z.
+fn outlines(data: &str) -> Vec<Vec<(i32, i32)>> {
+    data.split_terminator('z')
+        .map(|subpath| {
+            let sides = subpath.find(['h', 'v']).unwrap();
+            let (x, y) = subpath[1..sides].split_once(' ').unwrap();
+            assert!(subpath.starts_with('M'));
+            let (mut x, mut y) = (x.parse().unwrap(), y.parse().unwrap());
+            let mut corners = vec![(x, y)];
+            let mut rest = &subpath[sides..];
+            while let Some(command) = rest.chars().next() {
+                let end = rest[1..].find(['h', 'v']).map_or(rest.len(), |i| i + 1);
+                let length: i32 = rest[1..end].parse().unwrap();
+                match command {
+                    'h' => x += length,
+                    _ => y += length,
+                }
+                corners.push((x, y));
+                rest = &rest[end..];
+            }
+            corners
+        })
+        .collect()
+}
+
+/// The number of groups of covered modules that share edges.
+fn groups(cells: &Grid<bool>) -> usize {
+    let mut left = cells.clone();
+    let mut count = 0;
+    for start in 0..cells.size() * cells.size() {
+        let mut reached = vec![(start / cells.size(), start % cells.size())];
+        count += usize::from(left[reached[0]]);
+        while let Some((r, c)) = reached.pop() {
+            if r < cells.size() && c < cells.size() && left[(r, c)] {
+                left[(r, c)] = false;
+                // Beyond the first row or column, the place wraps to one outside the grid.
+                reached.extend([
+                    (r.wrapping_sub(1), c),
+                    (r + 1, c),
+                    (r, c.wrapping_sub(1)),
+                    (r, c + 1),
+                ]);
+            }
+        }
+    }
+    count
+}
+
+/// Section 2: each layer covers its modules, and modules that share edges form one shape.
+#[test]
+fn svg_shapes() {
+    for version in [2, 7, 40] {
+        let options = RCQR1Options {
+            version: Some(version),
+            ..RCQR1Options::default()
+        };
+        let symbol = RCQR1::from_text_with("https://nercone.dev/", &options).unwrap();
+        let size = symbol.size();
+        let modules = symbol.code().modules();
+        let last = size - 1;
+        let expected = [
+            Grid::from_fn(size, |r, c| modules[(r, last - c)]),
+            Grid::from_fn(size, |r, c| modules[(last - r, last - c)]),
+            Grid::from_fn(size, |r, c| modules[(last - r, c)]),
+            modules.clone(),
+        ];
+        let svg = symbol.to_svg(4);
+        let paths: Vec<&str> = svg
+            .split(" d=\"")
+            .skip(1)
+            .map(|rest| rest.split_once('"').unwrap().0)
+            .collect();
+        assert_eq!(paths.len(), expected.len());
+        for (data, cells) in paths.into_iter().zip(&expected) {
+            let covered = |r: i32, c: i32| {
+                let inside = 0..size as i32;
+                inside.contains(&r) && inside.contains(&c) && cells[(r as usize, c as usize)]
+            };
+            // The unit edges, by row and column; upright ones with the direction in which they are drawn.
+            let mut upright = Grid::new(size + 1, 0);
+            let mut level = Grid::new(size + 1, false);
+            let mut shapes = 0;
+            for corners in outlines(data) {
+                let mut area = 0;
+                let mut before = corners[corners.len() - 1].0 == corners[0].0;
+                for (i, &(x0, y0)) in corners.iter().enumerate() {
+                    let (x1, y1) = corners[(i + 1) % corners.len()];
+                    assert!((x0 == x1) != (y0 == y1));
+                    // Sides alternate, so none is split in two.
+                    assert!((x0 == x1) != before);
+                    before = x0 == x1;
+                    area += x0 * y1 - x1 * y0;
+                    for y in y0.min(y1)..y0.max(y1) {
+                        let edge = &mut upright[(y as usize, x0 as usize)];
+                        assert_eq!(*edge, 0);
+                        *edge = (y1 - y0).signum();
+                    }
+                    for x in x0.min(x1)..x0.max(x1) {
+                        let edge = &mut level[(y0 as usize, x as usize)];
+                        assert!(!*edge);
+                        *edge = true;
+                    }
+                }
+                // Holes run the other way around, so their area is negative.
+                shapes += usize::from(area > 0);
+            }
+            // Modules that only touch at a corner are separate shapes.
+            assert_eq!(shapes, groups(cells));
+            for r in 0..=size {
+                let mut winding: i32 = 0;
+                for c in 0..=size {
+                    let (row, column) = (r as i32, c as i32);
+                    let here = covered(row, column);
+                    // The winding number is 1 or -1 inside and 0 outside, so both fill rules agree.
+                    winding += upright[(r, c)];
+                    assert_eq!(winding.abs(), i32::from(here));
+                    // Edges lie only between a module that is covered and one that is not.
+                    assert_eq!(upright[(r, c)] != 0, here != covered(row, column - 1));
+                    assert_eq!(level[(r, c)], here != covered(row - 1, column));
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn common_interface() {
     fn round_trip<T: RCQRBase>(text: &str) -> String {

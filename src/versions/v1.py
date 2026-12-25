@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from operator import index
-from typing import Any, ClassVar, List, Optional, Sequence, Tuple
+from typing import Any, ClassVar, List, Optional, Sequence, Set, Tuple
 
 from ..helpers import QRCode, QRErrorCorrection, QRLocator, QRSegment, Raster
 from ..helpers.raster import RGB
@@ -319,17 +319,39 @@ class RCQR1(RCQRBase):
 
     @staticmethod
     def path(grid: Sequence[Sequence[bool]]) -> str:
-        """SVG path data that covers the True cells of grid, one rectangle per horizontal run."""
-        out = []
-        for y, row in enumerate(grid):
-            start = None
-            for x in range(len(row) + 1):
-                filled = x < len(row) and row[x]
-                if filled and start is None:
-                    start = x
-                elif not filled and start is not None:
-                    out.append(f"M{start} {y}h{x - start}v1h{start - x}z")
-                    start = None
+        """SVG path data that covers the True cells of grid, one outline per group of cells that
+        share edges and one per hole in a group. Holes that touch at a corner count as one.
+
+        Outlines keep the cells on their right, so holes run the other way around and stay empty
+        under either fill rule.
+        """
+        def filled(x: int, y: int) -> bool:
+            return 0 <= y < len(grid) and 0 <= x < len(grid[y]) and grid[y][x]
+
+        out: List[str] = []
+        traced: Set[Tuple[int, int]] = set()
+        for top, row in enumerate(grid):
+            for left in range(len(row)):
+                # Every outline has an upper edge, and the first one found starts at a corner.
+                if not filled(left, top) or filled(left, top - 1) or (left, top) in traced:
+                    continue
+                out.append(f"M{left} {top}")
+                x, y, dx, dy, length = left, top, 1, 0, 0
+                while True:
+                    if dx == 1:
+                        traced.add((x, y))
+                    x, y, length = x + dx, y + dy, length + 1
+                    if not filled(x + (dx - dy - 1) // 2, y + (dx + dy - 1) // 2):
+                        turn = (-dy, dx)
+                    elif filled(x + (dx + dy - 1) // 2, y + (dy - dx - 1) // 2):
+                        turn = (dy, -dx)
+                    else:
+                        continue
+                    if (x, y, *turn) == (left, top, 1, 0):
+                        break
+                    out.append(f"{'h' if dx else 'v'}{length * (dx + dy)}")
+                    (dx, dy), length = turn, 0
+                out.append("z")
         return "".join(out)
 
     def to_raster(self, module_size: int = DEFAULT_MODULE_SIZE, quiet_zone: int = DEFAULT_QUIET_ZONE) -> Raster:

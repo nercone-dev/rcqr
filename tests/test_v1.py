@@ -1,9 +1,10 @@
 """RCQR version 1, against spec/v1.md."""
 
 import random
+import re
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
-from typing import Iterator, List, Tuple
+from typing import Dict, Iterator, List, Set, Tuple
 
 import pytest
 
@@ -108,6 +109,82 @@ def test_svg_structure() -> None:
     assert [p.get("fill-opacity") for p in paths] == ["0.5", "0.5", "0.5", None]
     rect = root.find(namespace + "rect")
     assert rect is not None and rect.get("fill") == "#181818"
+
+def outlines(data: str) -> List[List[Tuple[int, int]]]:
+    """The corners of each subpath of path data made of M, h, v and z."""
+    out: List[List[Tuple[int, int]]] = []
+    for subpath in data.split("z")[:-1]:
+        start = re.fullmatch(r"M(\d+) (\d+)((?:[hv]-?\d+)+)", subpath)
+        assert start is not None
+        x, y = int(start[1]), int(start[2])
+        out.append([(x, y)])
+        for command, length in re.findall(r"([hv])(-?\d+)", start[3]):
+            x, y = (x + int(length), y) if command == "h" else (x, y + int(length))
+            out[-1].append((x, y))
+    return out
+
+def groups(cells: List[List[bool]]) -> int:
+    """The number of groups of covered modules that share edges."""
+    left = {(r, c) for r, row in enumerate(cells) for c, cell in enumerate(row) if cell}
+    count = 0
+    while left:
+        count += 1
+        reached = [left.pop()]
+        while reached:
+            r, c = reached.pop()
+            for place in ((r - 1, c), (r + 1, c), (r, c - 1), (r, c + 1)):
+                if place in left:
+                    left.remove(place)
+                    reached.append(place)
+    return count
+
+# Section 2: each layer covers its modules, and modules that share edges form one shape.
+@pytest.mark.parametrize("version", (2, 7, 40))
+def test_svg_shapes(version: int) -> None:
+    symbol = RCQR1.from_text("https://nercone.dev/", version=version)
+    size = symbol.size
+    modules = symbol.code.modules
+    last = size - 1
+    expected = [
+        [[modules[r][last - c] for c in range(size)] for r in range(size)],
+        [[modules[last - r][last - c] for c in range(size)] for r in range(size)],
+        [[modules[last - r][c] for c in range(size)] for r in range(size)],
+        [list(row) for row in modules],
+    ]
+    paths = ElementTree.fromstring(symbol.to_svg()).findall("{http://www.w3.org/2000/svg}path")
+    assert len(paths) == len(expected)
+    for path, cells in zip(paths, expected):
+        # The upright unit edges, with the direction in which they are drawn.
+        upright: Dict[Tuple[int, int], int] = {}
+        level: Set[Tuple[int, int]] = set()
+        shapes = 0
+        for corners in outlines(path.get("d", "")):
+            sides = list(zip(corners, corners[1:] + corners[:1]))
+            # Holes run the other way around, so their area is negative.
+            shapes += sum(x0 * y1 - x1 * y0 for (x0, y0), (x1, y1) in sides) > 0
+            for i, ((x0, y0), (x1, y1)) in enumerate(sides):
+                assert (x0 == x1) != (y0 == y1)
+                # Sides alternate, so none is split in two.
+                assert (x0 == x1) != (sides[i - 1][0][0] == x0)
+                for y in range(min(y0, y1), max(y0, y1)):
+                    assert (x0, y) not in upright
+                    upright[x0, y] = 1 if y1 > y0 else -1
+                for x in range(min(x0, x1), max(x0, x1)):
+                    assert (x, y0) not in level
+                    level.add((x, y0))
+        # Modules that only touch at a corner are separate shapes.
+        assert shapes == groups(cells)
+        # The winding number is 1 or -1 inside and 0 outside, so both fill rules agree.
+        for r in range(size):
+            winding = 0
+            for c in range(size):
+                winding += upright.get((c, r), 0)
+                assert abs(winding) == cells[r][c]
+        # Edges lie only between a module that is covered and one that is not.
+        assert level == {(c, r) for r in range(size + 1) for c in range(size)
+                         if (r > 0 and cells[r - 1][c]) != (r < size and cells[r][c])}
+        assert set(upright) == {(c, r) for r in range(size) for c in range(size + 1)
+                                if (c > 0 and cells[r][c - 1]) != (c < size and cells[r][c])}
 
 @pytest.mark.parametrize("palette", PALETTES)
 def test_raster_and_read(palette: RCQR1Palette) -> None:
