@@ -1,5 +1,7 @@
 use crate::error::Error;
-use crate::helpers::{BCH, BitWriter, Grid, QRSegment, ReedSolomon};
+use crate::helpers::{BCH, BitWriter, Grid, Processor, QRSegment, RSAttempt, ReedSolomon};
+use crate::kernels::QRCodeKernels;
+use mibri::Buffer;
 
 /// Error correction levels, from the weakest to the strongest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -289,21 +291,6 @@ impl QRCode {
         Ok(out)
     }
 
-    /// Whether `mask` inverts the module.
-    pub fn mask_bit(mask: u8, row: usize, column: usize) -> Result<bool, Error> {
-        Ok(match mask {
-            0 => (row + column) % 2 == 0,
-            1 => row % 2 == 0,
-            2 => column % 3 == 0,
-            3 => (row + column) % 3 == 0,
-            4 => (row / 2 + column / 3) % 2 == 0,
-            5 => row * column % 2 + row * column % 3 == 0,
-            6 => (row * column % 2 + row * column % 3) % 2 == 0,
-            7 => ((row + column) % 2 + row * column % 3) % 2 == 0,
-            _ => return Err(Error::Mask),
-        })
-    }
-
     pub fn total_codewords(version: usize) -> Result<usize, Error> {
         let size = Self::size_of(version)?;
         let mut modules = size * size - 3 * 64 - 31 - 2 * (size - 16);
@@ -375,7 +362,7 @@ impl QRCode {
         error_correction: QRErrorCorrection,
         version: Option<usize>,
         mask: Option<u8>,
-    ) -> Result<impl Iterator<Item = QRCode>, Error> {
+    ) -> Result<impl Iterator<Item = Result<QRCode, Error>>, Error> {
         if mask.is_some_and(|mask| mask >= Self::MASKS) {
             return Err(Error::Mask);
         }
@@ -388,34 +375,42 @@ impl QRCode {
         };
         let mut fitting = versions
             .filter_map(move |version| {
-                let codewords = Self::encode_codewords(segments, version, error_correction).ok()?;
-                Some((version, codewords))
+                match Self::encode_codewords(segments, version, error_correction) {
+                    Ok(codewords) => Some(Ok((version, codewords))),
+                    Err(e) => e.is_of_device().then_some(Err(e)),
+                }
             })
             .peekable();
         if fitting.peek().is_none() {
             return Err(Error::Capacity);
         }
-        Ok(fitting.flat_map(move |(version, codewords)| {
-            let masks = match mask {
-                Some(mask) => mask..mask + 1,
-                None => 0..Self::MASKS,
-            };
-            // The version and the masks are valid, so drawing does not fail.
-            let mut symbols: Vec<QRCode> = masks
-                .filter_map(|mask| {
-                    Some(QRCode {
-                        version,
-                        error_correction,
-                        mask,
-                        modules: Self::draw(version, error_correction, mask, &codewords).ok()?,
-                        segments: segments.to_vec(),
-                    })
-                })
-                .collect();
-            if symbols.len() > 1 {
-                symbols.sort_by_cached_key(|symbol| Self::penalty(&symbol.modules));
+        let masks = match mask {
+            Some(mask) => mask..mask + 1,
+            None => 0..Self::MASKS,
+        };
+        Ok(fitting.flat_map(move |fitting| {
+            let symbols = fitting.and_then(|(version, codewords)| {
+                let drawn = Self::draw_all(version, error_correction, masks.clone(), &codewords)?;
+                let mut symbols: Vec<(usize, u8, Grid<bool>)> = drawn
+                    .into_iter()
+                    .zip(masks.clone())
+                    .map(|((penalty, modules), mask)| (penalty, mask, modules))
+                    .collect();
+                // Stable: of equal penalties, the lower mask comes first.
+                symbols.sort_by_key(|(penalty, _, _)| *penalty);
+                let symbols = symbols.into_iter().map(|(_, mask, modules)| QRCode {
+                    version,
+                    error_correction,
+                    mask,
+                    modules,
+                    segments: segments.to_vec(),
+                });
+                Ok(symbols.collect::<Vec<_>>())
+            });
+            match symbols {
+                Ok(symbols) => symbols.into_iter().map(Ok).collect(),
+                Err(e) => vec![Err(e)],
             }
-            symbols
         }))
     }
 
@@ -429,7 +424,7 @@ impl QRCode {
     ) -> Result<QRCode, Error> {
         Self::candidates(segments, error_correction, version, mask)?
             .next()
-            .ok_or(Error::Capacity)
+            .ok_or(Error::Capacity)?
     }
 
     /// The codewords of the symbol in the order they are placed.
@@ -454,14 +449,16 @@ impl QRCode {
         data.extend(padding.take(capacity - data.len()));
         let mut out = vec![0; Self::total_codewords(version)?];
         let mut rest = data.as_slice();
-        for (size, places) in sizes
-            .into_iter()
-            .zip(Self::interleaving(version, error_correction)?)
-        {
+        let mut blocks = Vec::with_capacity(sizes.len());
+        for size in sizes {
             let (block, after) = rest.split_at(size);
             rest = after;
-            let checks = Self::REED_SOLOMON.encode(block, checks)?;
-            for (place, &codeword) in places.into_iter().zip(block.iter().chain(&checks)) {
+            blocks.push(block);
+        }
+        let encoded = Self::REED_SOLOMON.encode_all(&blocks, checks)?;
+        let places = Self::interleaving(version, error_correction)?;
+        for ((block, checks), places) in blocks.into_iter().zip(&encoded).zip(places) {
+            for (place, &codeword) in places.into_iter().zip(block.iter().chain(checks)) {
                 out[place] = codeword;
             }
         }
@@ -475,71 +472,105 @@ impl QRCode {
         mask: u8,
         codewords: &[u8],
     ) -> Result<Grid<bool>, Error> {
-        let function = Self::function_modules(version)?;
-        let mut out = Grid::from_fn(function.size(), |row, column| {
-            function[(row, column)] == Some(true)
-        });
-        for (i, (row, column)) in Self::data_positions(version)?.into_iter().enumerate() {
-            // The remainder bits after the last codeword are 0.
-            let bit = codewords
-                .get(i / 8)
-                .is_some_and(|c| c >> (7 - i % 8) & 1 == 1);
-            out[(row, column)] = bit != Self::mask_bit(mask, row, column)?;
+        if mask >= Self::MASKS {
+            return Err(Error::Mask);
         }
-        let bits = Self::FORMAT.encode(error_correction.indicator() << 3 | u32::from(mask))?;
+        let mut drawn = Self::draw_all(version, error_correction, mask..mask + 1, codewords)?;
+        drawn.pop().map(|(_, modules)| modules).ok_or(Error::Mask)
+    }
+
+    /// The modules of a symbol with these codewords for each mask, and the
+    /// penalty score of ISO/IEC 18004 by which they are compared.
+    pub fn draw_all(
+        version: usize,
+        error_correction: QRErrorCorrection,
+        masks: std::ops::Range<u8>,
+        codewords: &[u8],
+    ) -> Result<Vec<(usize, Grid<bool>)>, Error> {
+        if masks.end > Self::MASKS {
+            return Err(Error::Mask);
+        }
+        if masks.is_empty() {
+            return Ok(Vec::new());
+        }
+        let function = Self::function_modules(version)?;
+        let size = function.size();
+        let mut contents = Grid::from_fn(size, |row, column| {
+            QRCodeKernels::FIXED + u8::from(function[(row, column)] == Some(true))
+        });
+        for (i, position) in Self::data_positions(version)?.into_iter().enumerate() {
+            // The remainder bits after the last codeword are 0.
+            let codeword = codewords.get(i / 8).copied().unwrap_or(0);
+            contents[position] = QRCodeKernels::DATA + (codeword >> (7 - i % 8) & 1);
+        }
         for positions in Self::format_positions(version)? {
-            for (i, position) in positions.into_iter().enumerate() {
-                out[position] = bits >> i & 1 == 1;
+            for (bit, position) in (0..).zip(positions) {
+                contents[position] = QRCodeKernels::FORMAT + bit;
             }
         }
-        Ok(out)
+        let formats = masks
+            .clone()
+            .map(|mask| Self::FORMAT.encode(error_correction.indicator() << 3 | u32::from(mask)))
+            .collect::<Result<Vec<u32>, Error>>()?;
+
+        let processor = Processor::shared()?;
+        let count = masks.len();
+        let modules = processor.buffer::<u8>(count * size * size)?;
+        let side = Processor::count(size)?;
+        let kernel = QRCodeKernels::draw(
+            &processor.upload(contents.cells())?,
+            side,
+            u32::from(masks.start),
+            &processor.upload(&formats)?,
+            &modules,
+        );
+        processor.run(kernel, [side, side, Processor::count(count)?])?;
+        let penalties = Self::penalties_of(processor, &modules, size, count)?;
+        let modules = modules.read()?;
+        let symbols = modules
+            .chunks(size * size)
+            .map(|modules| Grid::from_fn(size, |row, column| modules[row * size + column] == 1));
+        Ok(penalties.into_iter().zip(symbols).collect())
     }
 
     /// The penalty score of ISO/IEC 18004 by which masks are compared.
-    ///
-    /// # Panics
-    ///
-    /// If the grid is empty.
-    pub fn penalty(modules: &Grid<bool>) -> usize {
-        const PATTERN: [bool; 11] = [
-            true, false, true, true, true, false, true, false, false, false, false,
-        ];
-        let size = modules.size();
-        let mut score = 0;
-        // The light modules beside the pattern may lie in the quiet zone.
-        let mut wide = vec![false; size + 8];
-        for i in 0..size * 2 {
-            for j in 0..size {
-                wide[j + 4] = if i < size {
-                    modules[(i, j)]
-                } else {
-                    modules[(j, i - size)]
-                };
-            }
-            for run in wide[4..size + 4].chunk_by(|a, b| a == b) {
-                if run.len() >= 5 {
-                    score += run.len() - 2;
-                }
-            }
-            for window in wide.windows(PATTERN.len()) {
-                if window == PATTERN || window.iter().eq(PATTERN.iter().rev()) {
-                    score += 40;
-                }
-            }
+    pub fn penalty(modules: &Grid<bool>) -> Result<usize, Error> {
+        if modules.size() == 0 {
+            return Err(Error::SymbolSize);
         }
-        for row in 1..size {
-            for column in 1..size {
-                let value = modules[(row, column)];
-                if value == modules[(row - 1, column)]
-                    && value == modules[(row, column - 1)]
-                    && value == modules[(row - 1, column - 1)]
-                {
-                    score += 3;
-                }
-            }
-        }
-        let dark = modules.cells().iter().filter(|&&m| m).count();
-        score + (dark * 20).abs_diff(size * size * 10) / (size * size) * 10
+        let processor = Processor::shared()?;
+        let cells: Vec<u8> = modules.cells().iter().map(|&dark| u8::from(dark)).collect();
+        let cells = processor.upload(&cells)?;
+        Ok(Self::penalties_of(processor, &cells, modules.size(), 1)?[0])
+    }
+
+    /// The penalty scores of `count` symbols that lie one after another.
+    fn penalties_of(
+        processor: &Processor,
+        modules: &Buffer<u8>,
+        size: usize,
+        count: usize,
+    ) -> Result<Vec<usize>, Error> {
+        let lines = processor.buffer::<u32>(count * size * 2)?;
+        let areas = processor.buffer(count * size)?;
+        let (side, symbols) = (Processor::count(size)?, Processor::count(count)?);
+        let mut commands = processor.commands();
+        let kernel = QRCodeKernels::line_penalties(modules, side, &lines);
+        commands.dispatch(kernel, [side * 2, symbols])?;
+        let kernel = QRCodeKernels::area_penalties(modules, side, &areas);
+        commands.dispatch(kernel, [side, symbols])?;
+        commands.submit()?;
+        let (lines, areas) = (lines.read()?, areas.read()?);
+        let symbols = lines.chunks(size * 2).zip(areas.chunks(size));
+        Ok(symbols
+            .map(|(lines, areas)| {
+                let lines: usize = lines.iter().map(|&score| score as usize).sum();
+                let squares: usize = areas.iter().map(|area| area.x() as usize).sum();
+                let dark: usize = areas.iter().map(|area| area.y() as usize).sum();
+                let balance = (dark * 20).abs_diff(size * size * 10) / (size * size) * 10;
+                lines + squares + balance
+            })
+            .collect())
     }
 
     // Decoding
@@ -569,6 +600,7 @@ impl QRCode {
         for (error_correction, mask) in Self::decode_formats(modules, confidence)? {
             match Self::decode_as(modules, confidence, version, error_correction, mask) {
                 Ok(code) => return Ok(code),
+                Err(e) if e.is_of_device() => return Err(e),
                 Err(e) => problem = problem.or(Some(e)),
             }
         }
@@ -583,28 +615,21 @@ impl QRCode {
         error_correction: QRErrorCorrection,
         mask: u8,
     ) -> Result<QRCode, Error> {
-        let total = Self::total_codewords(version)?;
-        let mut codewords = vec![0u8; total];
-        let mut certainty = vec![Self::MAX_CONFIDENCE; total];
-        let positions = Self::data_positions(version)?;
-        for (i, &(row, column)) in positions.iter().take(total * 8).enumerate() {
-            if modules[(row, column)] != Self::mask_bit(mask, row, column)? {
-                codewords[i / 8] |= 0x80 >> (i % 8);
-            }
-            certainty[i / 8] = certainty[i / 8].min(confidence[(row, column)]);
-        }
-
+        let (mut codewords, certainty) = Self::codewords_of(modules, confidence, version, mask)?;
         let (sizes, checks) = Self::block_sizes(version, error_correction)?;
         let protection = Self::misdecode_protection(version, error_correction);
+        let interleaving = Self::interleaving(version, error_correction)?;
+        let collect = |of: &[u8]| -> Vec<Vec<u8>> {
+            let blocks = interleaving.iter();
+            blocks
+                .map(|places| places.iter().map(|&p| of[p]).collect())
+                .collect()
+        };
+        let blocks = collect(&codewords);
+        let corrected = Self::correct_all(&blocks, &collect(&certainty), checks, protection)?;
         let mut data = Vec::new();
-        for (count, places) in sizes
-            .into_iter()
-            .zip(Self::interleaving(version, error_correction)?)
-        {
-            let block: Vec<u8> = places.iter().map(|&p| codewords[p]).collect();
-            let block_certainty: Vec<u8> = places.iter().map(|&p| certainty[p]).collect();
-            let block = Self::correct(&block, &block_certainty, checks, protection)?;
-            for (place, &codeword) in places.into_iter().zip(&block) {
+        for ((count, places), block) in sizes.into_iter().zip(&interleaving).zip(&corrected) {
+            for (&place, &codeword) in places.iter().zip(block) {
                 codewords[place] = codeword;
             }
             data.extend_from_slice(&block[..count]);
@@ -624,6 +649,37 @@ impl QRCode {
             modules: Self::draw(version, error_correction, mask, &codewords)?,
             segments,
         })
+    }
+
+    /// The codewords of a symbol, and the least confidence of the modules of each.
+    fn codewords_of(
+        modules: &Grid<bool>,
+        confidence: &Grid<u8>,
+        version: usize,
+        mask: u8,
+    ) -> Result<(Vec<u8>, Vec<u8>), Error> {
+        let total = Self::total_codewords(version)?;
+        let size = modules.size();
+        let places: Vec<u32> = Self::data_positions(version)?
+            .into_iter()
+            .take(total * 8)
+            // At most 177 * 177.
+            .map(|(row, column)| (row * size + column) as u32)
+            .collect();
+        let cells: Vec<u8> = modules.cells().iter().map(|&dark| u8::from(dark)).collect();
+        let processor = Processor::shared()?;
+        let (codewords, certainty) = (processor.buffer(total)?, processor.buffer(total)?);
+        let kernel = QRCodeKernels::codewords(
+            &processor.upload(&cells)?,
+            &processor.upload(confidence.cells())?,
+            Processor::count(size)?,
+            u32::from(mask),
+            &processor.upload(&places)?,
+            &codewords,
+            &certainty,
+        );
+        processor.run(kernel, Processor::count(total)?)?;
+        Ok((codewords.read()?, certainty.read()?))
     }
 
     /// The likeliest error correction level and mask by the format information.
@@ -686,44 +742,85 @@ impl QRCode {
         Ok(out)
     }
 
-    /// Corrects one block by generalized minimum distance decoding.
+    /// Corrects blocks by generalized minimum distance decoding.
     ///
-    /// The least certain codewords are erased, two more on each attempt.
-    /// Among the results, the one that contradicts the least certainty wins.
+    /// The least certain codewords of a block are erased, two more on each
+    /// attempt. Among the results, the one that contradicts the least
+    /// certainty wins. Fails if there is none for one of the blocks.
     ///
     /// # Panics
     ///
-    /// If `certainty` is shorter than `block`.
-    pub fn correct(
-        block: &[u8],
-        certainty: &[u8],
+    /// If a block has more codewords than certainties.
+    pub fn correct_all(
+        blocks: &[Vec<u8>],
+        certainty: &[Vec<u8>],
         checks: usize,
         protection: usize,
-    ) -> Result<Vec<u8>, Error> {
-        let mut uncertain: Vec<usize> = (0..block.len())
-            .filter(|&i| certainty[i] < Self::MAX_CONFIDENCE)
-            .collect();
-        uncertain.sort_by_key(|&i| certainty[i]);
+    ) -> Result<Vec<Vec<u8>>, Error> {
         let guarded = protection.max(Self::ERASURE_RESERVE);
-        let limit = uncertain.len().min(checks.saturating_sub(guarded));
-        let mut best: Option<(u32, Vec<u8>)> = None;
-        for erased in (0..=limit).step_by(2) {
-            let reserve = if erased > 0 { guarded } else { protection };
-            let mut corrected = block.to_vec();
-            let result =
-                Self::REED_SOLOMON.decode(&mut corrected, checks, &uncertain[..erased], reserve);
-            let Ok(changed) = result else {
-                continue;
-            };
-            let cost = changed.iter().map(|&i| u32::from(certainty[i])).sum();
-            if changed.is_empty() {
-                return Ok(corrected);
+        let uncertain: Vec<Vec<usize>> = blocks
+            .iter()
+            .zip(certainty)
+            .map(|(block, certainty)| {
+                let mut uncertain: Vec<usize> = (0..block.len())
+                    .filter(|&i| certainty[i] < Self::MAX_CONFIDENCE)
+                    .collect();
+                uncertain.sort_by_key(|&i| certainty[i]);
+                uncertain.truncate(checks.saturating_sub(guarded));
+                uncertain
+            })
+            .collect();
+        // Nothing has to be erased in most blocks, so that is tried for all of them first.
+        let mut out: Vec<Option<(u32, Vec<u8>)>> = vec![None; blocks.len()];
+        for first in [true, false] {
+            let mut attempts = Vec::new();
+            let mut numbers = Vec::new();
+            for (number, (block, uncertain)) in blocks.iter().zip(&uncertain).enumerate() {
+                // The cost is 0 for a block that is right as it is, and else at most for
+                // one whose changes contradict nothing: no attempt is better.
+                if !first && out[number].as_ref().is_some_and(|(cost, _)| *cost == 0) {
+                    continue;
+                }
+                let tried = if first { 0..=0 } else { 2..=uncertain.len() };
+                for erased in tried.step_by(2) {
+                    attempts.push(RSAttempt {
+                        block,
+                        erasures: &uncertain[..erased],
+                        reserve: if first { protection } else { guarded },
+                    });
+                    numbers.push(number);
+                }
             }
-            if best.as_ref().is_none_or(|(least, _)| cost < *least) {
-                best = Some((cost, corrected));
+            let results = Self::REED_SOLOMON.decode_all(&attempts, checks)?;
+            for (number, corrected) in numbers.into_iter().zip(results) {
+                let Some(corrected) = corrected else {
+                    continue;
+                };
+                let changes = corrected
+                    .iter()
+                    .zip(&blocks[number])
+                    .zip(&certainty[number]);
+                let cost = changes
+                    .filter(|((new, old), _)| new != old)
+                    .map(|(_, &certainty)| u32::from(certainty))
+                    .sum();
+                let best = &mut out[number];
+                if best.as_ref().is_none_or(|(least, _)| cost < *least) {
+                    *best = Some((cost, corrected));
+                }
+            }
+            if first
+                && uncertain
+                    .iter()
+                    .zip(&out)
+                    .any(|(u, o)| u.len() < 2 && o.is_none())
+            {
+                return Err(Error::Uncorrectable);
             }
         }
-        best.map(|(_, corrected)| corrected)
+        out.into_iter()
+            .map(|best| best.map(|(_, corrected)| corrected))
+            .collect::<Option<_>>()
             .ok_or(Error::Uncorrectable)
     }
 }

@@ -102,11 +102,69 @@ The path of a layer used to have one rectangle per horizontal run of modules. In
 - A layer stays a single `path`. One element per shape would look the same, as shapes of a layer do not overlap, but would repeat the color and opacity each time.
 - Layers are not merged with each other. That would need one shape per composite color, and the file would no longer show the layers of the specification.
 
+## Computing with Mibri
+
+The Rust implementation does everything that treats many pixels, modules, candidates or blocks alike in kernels of [Mibri](https://github.com/nercone-dev/mibri) (`src/kernels`). `Processor` holds the device.
+
+### What runs in kernels
+
+| Kernels | Work |
+|---|---|
+| `RasterKernels` | Luma, conversion of pixel formats, drawing cells |
+| `QRLocatorKernels` | Limits between dark and light, the search along lines, comparing patterns at many places, the fourth corner, refinement, colors of modules, separation of small modules |
+| `QRCodeKernels` | Drawing with each mask, penalties, collecting codewords |
+| `ReedSolomonKernels` | Check symbols, and every attempt of the error correction |
+| `RCQR1Kernels` | Colors of modules, noise, reconciliation |
+
+These stay on the host:
+
+- PNG, SVG, segments and text: each byte depends on those before it.
+- Merging finder patterns, choosing triples, walking along single lines from a finder pattern, and the search steps of the refinement: a few dozen steps, each of which needs the result of the one before.
+- The BCH codes (32 or 64 codewords), and medians of a few hundred values: they take less time than a dispatch.
+
+### The processor is the default device
+
+Measured on an Apple M5, median time to read an image, and in parentheses the time that the processor's cores spent on it together:
+
+| Image | Before Mibri | Mibri on the processor | Mibri on Metal |
+|---|---:|---:|---:|
+| 264 x 264 | 1.5 ms (1.5) | 0.6 ms (2.6) | 12 ms (2.3) |
+| 1920 x 1080 | 5.3 ms (5.4) | 2.2 ms (4.9) | 17 ms (3.0) |
+| 1920 x 1080 without a symbol | 14.4 ms (14.4) | 5.4 ms (15.7) | 38 ms (3.2) |
+| 4000 x 3000 | 18.7 ms (18.6) | 7.8 ms (23.4) | 24 ms (6.0) |
+
+Reading takes some dozens of small steps whose results decide what comes next. A step costs 2 microseconds on the processor, and 0.25 ms or more on a GPU. Opening the GPU and compiling the first kernels takes another 0.1 to 0.5 seconds. So the processor is the default for every size of image, and a GPU is for those who choose it (`Processor::share`, `MIBRI_BACKEND`), as it leaves the processor free. Choosing by the size of the image was considered, but there was no size at which the GPU was faster.
+
+At most 4 threads are used (`Processor::MAX_THREADS`). With 10, large images were not read sooner, but took half as much more of the processor's time, which costs battery, and slows down programs that read several images at once.
+
+### Results are the same as before
+
+- Where the device has `f64`, kernels use it, and `Language::precise` keeps products and sums apart, so each number is that of the Python implementation. A product and a sum outside of it are rounded once on processors that can (all with AArch64), and twice on others. One such place decided differently for a finder pattern exactly at the limit, which only `tests/processor.rs` shows now: comparing both versions on one processor had not found it.
+- Sums of floating-point numbers whose order matters are added on the host, or in the order of the Python implementation.
+- The version before Mibri and this one gave the same result for each of about 4,000 random images: text, layers, measured colors, corrected and restored modules, and errors. (Clean, damaged, turned, with perspective, with small modules, with a covered corner, ordinary QR codes and noise.)
+- Metal has no `f64`. With `f32` all tests pass, but the last bits differ, so an image at the edge of what can be read may be read on one device and not on the other.
+
+### Kernels are compiled with the crate
+
+iOS lets no program make code. There, kernels that are not compiled ahead are interpreted, up to a hundred times slower. `build.rs` therefore compiles all of them, and `tests/processor.rs` fails if one is missing. Mibri's JIT, which would bring Cranelift, is left out.
+
+The code of the kernels is a part of the crate, so it needs optimization in debug builds, too (`[profile.dev]` in `Cargo.toml`). A crate of its own for the kernels would keep the rest easier to debug, but would have to be published along with this one for no other use.
+
+### Kernels whose loops differ run one invocation at a time
+
+`agreeing`, `uniformity` and `scan` have workgroups of one invocation. Their loops end early for most candidates; with eight candidates in step, each waits for the longest one. This made finding the place of a small symbol three times as fast.
+
+`luma` and `scan` go through runs of pixels in a loop of their own, whose indices are checked once before it. With one invocation, or one check, per pixel, they took twice to three times as much of the processor's time, more than the code before Mibri. That did not show in the time a read took, as several threads hid it: measure both.
+
+### One processor for the whole library
+
+A parameter for the device in every function was considered. It would have made each signature differ from that of the Python implementation, for a choice that a program makes once.
+
 ## Implementations
 
 - The QR code implementation is part of the project. Existing libraries take a matrix of bits, or an image, but not a confidence per module, and that is what makes the layers useful to the error correction.
 - `segno` 1.6.6, tried as a reference for test vectors, adds a zero byte before the padding codewords. Its symbols can be read, but differ from those of `qrcode` and of this project, which follow the standard.
-- Python has no dependencies, so it has its own PNG reader and writer on top of `zlib`. Rust uses the `png` crate, as its standard library has no Deflate.
+- Python has no dependencies, so it has its own PNG reader and writer on top of `zlib`. Rust uses the `png` crate, as its standard library has no Deflate. The Python implementation does not use Mibri, which has no Python interface: it stays the readable reference without dependencies.
 - Kanji mode needs Shift JIS, which Rust's standard library does not have; `encoding_rs` provides it. Python uses `cp932`, which has the same extensions of JIS X 0208 as the Shift JIS of the WHATWG Encoding Standard that `encoding_rs` implements. The two differ in the bytes A0 and FD to FF and in a few characters that only resemble the ones in the set (such as ¢ and ‖); Python refuses those too. The results were compared for every one- and two-byte sequence and every character of the Basic Multilingual Plane.
 - Colors are compared as integers in units of 1/8, so both implementations decide alike. Only the geometry and the separation of small modules use floating-point numbers, with the same steps in the same order.
 - `penalty` counts light modules beside the finder-like pattern in the quiet zone too. Implementations differ in this; it only affects which mask is chosen, and any mask is valid.

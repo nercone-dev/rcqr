@@ -2,10 +2,12 @@ use std::fmt;
 
 /// Every failure the RCQR library can report.
 ///
-/// The messages are those of the Python implementation's `ValueError`s.
+/// The messages are those of the Python implementation's `ValueError`s,
+/// except for failures of the device, which only this implementation has.
 /// No variant allocates, so attempts that fail (the common case while a
 /// symbol is being searched for) cost nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Error {
     /// A Reed-Solomon block is longer than the field allows, or shorter than its check symbols.
     BlockLength,
@@ -63,6 +65,28 @@ pub enum Error {
     ModuleSize,
     /// The image shows no symbol.
     NotFound,
+    /// The device that computes has too little memory.
+    OutOfMemory,
+    /// The device that computes is missing or failed.
+    Device,
+    /// The environment variable `MIBRI_BACKEND` names no backend.
+    Backend,
+}
+
+impl Error {
+    /// Whether this says nothing about the input, but that the device failed.
+    pub fn is_of_device(&self) -> bool {
+        matches!(self, Error::OutOfMemory | Error::Device | Error::Backend)
+    }
+}
+
+impl From<mibri::Error> for Error {
+    fn from(error: mibri::Error) -> Error {
+        match error {
+            mibri::Error::OutOfMemory { .. } => Error::OutOfMemory,
+            _ => Error::Device,
+        }
+    }
 }
 
 impl fmt::Display for Error {
@@ -98,6 +122,9 @@ impl fmt::Display for Error {
             Error::Calibration => "Symbol does not show the layer colors",
             Error::ModuleSize => "Module size must be 1 or greater",
             Error::NotFound => "No symbol found",
+            Error::OutOfMemory => "The device that computes has too little memory",
+            Error::Device => "The device that computes is missing or failed",
+            Error::Backend => "MIBRI_BACKEND must be cpu, metal, vulkan, cuda or hip",
         })
     }
 }

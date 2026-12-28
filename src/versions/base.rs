@@ -1,5 +1,5 @@
 use crate::error::Error;
-use crate::helpers::{Grid, QRCode, RGB, Raster};
+use crate::helpers::{Grid, QRCode, QRLocation, RGB, Raster};
 
 /// What every RCQR version reports about a symbol it has read.
 pub trait RCQRReading {
@@ -7,6 +7,9 @@ pub trait RCQRReading {
     fn code(&self) -> &QRCode;
     /// Whether the colored layers were read; `false` for an ordinary QR code.
     fn layered(&self) -> bool;
+    /// Where the symbol is in the image; `None` if it was read from the
+    /// colors of its modules.
+    fn location(&self) -> Option<&QRLocation>;
     /// The text in the symbol.
     fn text(&self) -> Result<String, Error>;
 }
@@ -28,7 +31,7 @@ pub trait RCQRBase: Sized {
     fn read_colors(colors: &Grid<RGB>) -> Result<Self::Reading, Error>;
     fn code(&self) -> &QRCode;
     /// The color of each module.
-    fn colors(&self) -> Grid<RGB>;
+    fn colors(&self) -> Result<Grid<RGB>, Error>;
     fn to_svg(&self) -> String;
     fn to_raster(&self) -> Result<Raster, Error>;
 }

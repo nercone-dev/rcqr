@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from typing import ClassVar, List, Sequence
+from typing import ClassVar, List, Optional, Sequence
 
-from ..helpers import QRCode, Raster
+from ..helpers import QRCode, QRLocation, Raster
 from ..helpers.raster import RGB
 
 class RCQRReading(ABC):
@@ -20,6 +20,12 @@ class RCQRReading(ABC):
     @abstractmethod
     def layered(self) -> bool:
         """Whether the colored layers were read; False for an ordinary QR code."""
+
+    @property
+    @abstractmethod
+    def location(self) -> Optional[QRLocation]:
+        """Where the symbol is in the image; None if it was read from the
+        colors of its modules."""
 
     @property
     @abstractmethod

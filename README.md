@@ -37,7 +37,7 @@ with open("photo.png", "rb") as file:
 ```
 
 ## Implementations
-Python and Rust, both in `src` (the `rcqr` package and the `rcqr` crate), are the two implementations, each with the same library interface and command line tool. See [docs/implementations.md](https://github.com/nercone-dev/rcqr/blob/main/docs/implementations.md).
+Python and Rust, both in `src` (the `rcqr` package and the `rcqr` crate), are the two implementations, each with the same library interface and command line tool. See [docs/implementations.md](https://github.com/nercone-dev/rcqr/blob/main/docs/implementations.md). The Rust implementation computes with [Mibri](https://github.com/nercone-dev/mibri).
 
 ## License
 The source code and libraries in this repository are freely available under the MIT License.

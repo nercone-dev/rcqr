@@ -1,9 +1,13 @@
 use std::fmt::Write;
 
+use mibri::Buffer;
+use mibri::kernel::Int3;
+
 use crate::error::Error;
 use crate::helpers::{
-    Grid, QRCode, QRErrorCorrection, QRLocation, QRLocator, QRSegment, RGB, Raster,
+    Grid, Processor, QRCode, QRErrorCorrection, QRLocation, QRLocator, QRSegment, RGB, Raster,
 };
+use crate::kernels::RCQR1Kernels;
 use crate::versions::{RCQRBase, RCQRReading};
 
 /// A color in units of 1/8.
@@ -230,30 +234,31 @@ impl RCQR1References {
     /// In a noisy image the front is still easy to tell from the rest while
     /// the layers are not. A higher limit lets the clear differences outweigh
     /// the faint ones; without noise, every module counts the same.
-    pub fn with_noise(mut self, colors: &Grid<RGB>) -> RCQR1References {
-        let mut distances: Vec<i64> = colors
-            .cells()
-            .iter()
-            .map(|color| {
-                let color = color.map(|value| i32::from(value) * SCALE);
-                let distances = self.colors.map(|r| Self::distance(color, r));
-                distances.into_iter().min().unwrap_or(0)
-            })
-            .collect();
+    pub fn with_noise(mut self, colors: &Grid<RGB>) -> Result<RCQR1References, Error> {
+        let processor = Processor::shared()?;
+        let out = processor.buffer::<i32>(colors.cells().len())?;
+        let kernel = RCQR1Kernels::noise(
+            &processor.upload(colors.cells().as_flattened())?,
+            &self.upload(processor)?,
+            &out,
+        );
+        processor.run(kernel, Processor::count(colors.cells().len())?)?;
+        let mut distances = out.read()?;
         let place = distances.len() * Self::NOISE_PERCENTILE / 100;
         if place < distances.len() {
             let (_, &mut noise, _) = distances.select_nth_unstable(place);
-            self.limit = self.limit.max(Self::NOISE_FACTOR * noise);
+            self.limit = self.limit.max(Self::NOISE_FACTOR * i64::from(noise));
         }
-        self
+        Ok(self)
     }
 
-    /// The squared distance of a color to each composite and, last, to the
-    /// front, at most the limit.
-    pub fn costs(&self, color: RGB) -> [i64; SETS + 1] {
-        let color = color.map(|value| i32::from(value) * SCALE);
-        self.colors
-            .map(|reference| Self::distance(color, reference).min(self.limit))
+    /// The composites and, last, the front, on the device.
+    fn upload(&self, processor: &Processor) -> Result<Buffer<Int3>, Error> {
+        processor.upload(
+            &self
+                .colors
+                .map(|[red, green, blue]| Int3::new(red, green, blue)),
+        )
     }
 }
 
@@ -263,6 +268,7 @@ pub struct RCQR1Reading {
     code: QRCode,
     references: Option<RCQR1References>,
     restored: usize,
+    location: Option<QRLocation>,
 }
 
 impl RCQR1Reading {
@@ -287,6 +293,12 @@ impl RCQR1Reading {
         self.restored
     }
 
+    /// Where the symbol is in the image; `None` if it was read from the
+    /// colors of its modules.
+    pub fn location(&self) -> Option<&QRLocation> {
+        self.location.as_ref()
+    }
+
     /// The text in the symbol.
     pub fn text(&self) -> Result<String, Error> {
         self.code.text()
@@ -300,6 +312,10 @@ impl RCQRReading for RCQR1Reading {
 
     fn layered(&self) -> bool {
         RCQR1Reading::layered(self)
+    }
+
+    fn location(&self) -> Option<&QRLocation> {
+        RCQR1Reading::location(self)
     }
 
     fn text(&self) -> Result<String, Error> {
@@ -354,8 +370,11 @@ impl RCQR1 {
             options.version,
             options.mask,
         )?
-        .find_map(|code| Self::new(code, options.palette).ok())
-        .ok_or(Error::Calibration)
+        .find_map(|code| match code {
+            Ok(code) => Self::new(code, options.palette).ok().map(Ok),
+            Err(e) => Some(Err(e)),
+        })
+        .unwrap_or(Err(Error::Calibration))
     }
 
     // Structure
@@ -420,12 +439,27 @@ impl RCQR1 {
     }
 
     /// The color of each module.
-    pub fn colors(&self) -> Grid<RGB> {
-        let table = self.palette.colors();
-        Grid::from_fn(self.size(), |row, column| {
-            self.layers(row, column)
-                .map_or(self.palette.front, |set| table[set])
-        })
+    pub fn colors(&self) -> Result<Grid<RGB>, Error> {
+        let size = self.size();
+        let modules = self.code.modules().cells();
+        let modules: Vec<u8> = modules.iter().map(|&dark| u8::from(dark)).collect();
+        let mut table = self.palette.colors().as_flattened().to_vec();
+        table.extend(self.palette.front);
+        let processor = Processor::shared()?;
+        let out = processor.buffer::<u8>(size * size * 3)?;
+        let side = Processor::count(size)?;
+        let kernel = RCQR1Kernels::colors(
+            &processor.upload(&modules)?,
+            side,
+            &processor.upload(&table)?,
+            &out,
+        );
+        processor.run(kernel, [side, side])?;
+        let colors = out.read()?;
+        Ok(Grid::from_fn(size, |row, column| {
+            let at = (row * size + column) * 3;
+            [colors[at], colors[at + 1], colors[at + 2]]
+        }))
     }
 
     // Drawing
@@ -523,39 +557,13 @@ impl RCQR1 {
 
     /// The symbol as an image with `module_size` pixels per module.
     pub fn to_raster(&self, module_size: usize, quiet_zone: usize) -> Result<Raster, Error> {
-        if module_size < 1 {
-            return Err(Error::ModuleSize);
-        }
-        let side = quiet_zone
-            .checked_mul(2)
-            .and_then(|n| n.checked_add(self.size()))
-            .and_then(|n| n.checked_mul(module_size))
-            .filter(|n| {
-                n.checked_mul(*n)
-                    .is_some_and(|pixels| pixels <= Raster::MAX_PIXELS)
-            })
-            .ok_or(Error::ImageTooLarge)?;
-        let colors = self.colors();
-        let margin = quiet_zone * module_size;
-        let mut data = Vec::with_capacity(side * side * 3);
-        let fill = |data: &mut Vec<u8>, color: RGB, pixels: usize| {
-            data.extend(std::iter::repeat_n(color, pixels).flatten());
-        };
-        fill(&mut data, self.palette.background, margin * side);
-        for row in 0..self.size() {
-            let start = data.len();
-            fill(&mut data, self.palette.background, margin);
-            for &color in colors.row(row) {
-                fill(&mut data, color, module_size);
-            }
-            fill(&mut data, self.palette.background, margin);
-            let end = data.len();
-            for _ in 1..module_size {
-                data.extend_from_within(start..end);
-            }
-        }
-        fill(&mut data, self.palette.background, margin * side);
-        Raster::new(side, side, data)
+        let margin = quiet_zone.checked_mul(module_size);
+        Raster::from_grid(
+            &self.colors()?,
+            module_size,
+            margin.ok_or(Error::ImageTooLarge)?,
+            self.palette.background,
+        )
     }
 
     // Reading
@@ -566,7 +574,8 @@ impl RCQR1 {
     pub fn read(raster: &Raster) -> Result<RCQR1Reading, Error> {
         let mut problem = Error::NotFound;
         let mut last: Option<(QRLocation, Grid<RGB>)> = None;
-        for location in QRLocator::locate(raster) {
+        for location in QRLocator::locate(raster)? {
+            let location = location?;
             let colors = match last.take() {
                 // The same modules, with rows and columns exchanged.
                 Some((other, colors)) if location.mirrors(&other) => {
@@ -574,6 +583,7 @@ impl RCQR1 {
                 }
                 _ => match QRLocator::sample(raster, &location) {
                     Ok(colors) => colors,
+                    Err(e) if e.is_of_device() => return Err(e),
                     Err(e) => {
                         problem = e;
                         continue;
@@ -581,7 +591,13 @@ impl RCQR1 {
                 },
             };
             match Self::read_colors(&colors) {
-                Ok(reading) => return Ok(reading),
+                Ok(reading) => {
+                    return Ok(RCQR1Reading {
+                        location: Some(location),
+                        ..reading
+                    });
+                }
+                Err(e) if e.is_of_device() => return Err(e),
                 Err(e) => problem = e,
             }
             last = Some((location, colors));
@@ -610,14 +626,19 @@ impl RCQR1 {
             Self::like_front(colors[(row, column)], front, light)
         });
         if let Some(references) = Self::calibrate(colors, front, light) {
-            let noisy = references.clone().with_noise(colors);
-            let (modules, confidence) = Self::reconcile(colors, &noisy, &function, &own);
-            if let Ok(code) = QRCode::decode_with_confidence(&modules, &confidence) {
-                return Ok(RCQR1Reading {
-                    restored: Self::differences(&own, code.modules()),
-                    code,
-                    references: Some(references),
-                });
+            let noisy = references.clone().with_noise(colors)?;
+            let (modules, confidence) = Self::reconcile(colors, &noisy, &function, &own)?;
+            match QRCode::decode_with_confidence(&modules, &confidence) {
+                Ok(code) => {
+                    return Ok(RCQR1Reading {
+                        restored: Self::differences(&own, code.modules()),
+                        code,
+                        references: Some(references),
+                        location: None,
+                    });
+                }
+                Err(e) if e.is_of_device() => return Err(e),
+                Err(_) => {}
             }
         }
         let code = QRCode::decode(&own)?;
@@ -625,6 +646,7 @@ impl RCQR1 {
             restored: Self::differences(&own, code.modules()),
             code,
             references: None,
+            location: None,
         })
     }
 
@@ -730,76 +752,37 @@ impl RCQR1 {
         references: &RCQR1References,
         function: &Grid<Option<bool>>,
         own: &Grid<bool>,
-    ) -> (Grid<bool>, Grid<u8>) {
+    ) -> Result<(Grid<bool>, Grid<u8>), Error> {
         let size = colors.size();
-        let mut modules = own.clone();
-        let mut confidence = Grid::new(size, 0);
-        for row in 0..size.div_ceil(2) {
-            for column in 0..size.div_ceil(2) {
-                // The module and its partners; on an axis some of them coincide.
-                let mut group = [(row, column); LAYERS + 1];
-                let mut count = 1;
-                for partner in Self::partners(size, row, column) {
-                    if !group[..count].contains(&partner) {
-                        group[count] = partner;
-                        count += 1;
-                    }
-                }
-                let group = &group[..count];
-                let mut shown = [[0; LAYERS]; LAYERS + 1];
-                let mut costs = [[0; SETS + 1]; LAYERS + 1];
-                for (i, &(r, c)) in group.iter().enumerate() {
-                    shown[i] = Self::partners(size, r, c)
-                        .map(|partner| group.iter().position(|&p| p == partner).unwrap_or(0));
-                    costs[i] = references.costs(colors[(r, c)]);
-                }
-                // best[i][v]: the least cost at which module i has the value v.
-                let mut best = [[None::<i64>; 2]; LAYERS + 1];
-                for values in 0..1usize << count {
-                    let value = |i: usize| values >> i & 1;
-                    let possible = group.iter().enumerate().all(|(i, &position)| {
-                        function[position].is_none_or(|known| known == (value(i) == 1))
-                    });
-                    if !possible {
-                        continue;
-                    }
-                    let cost = (0..count)
-                        .map(|i| {
-                            let set = match value(i) {
-                                1 => SETS,
-                                _ => (0..LAYERS)
-                                    .map(|layer| value(shown[i][layer]) << layer)
-                                    .sum(),
-                            };
-                            costs[i][set]
-                        })
-                        .sum();
-                    for (i, least) in best.iter_mut().take(count).enumerate() {
-                        let least = &mut least[value(i)];
-                        *least = Some(least.map_or(cost, |old| old.min(cost)));
-                    }
-                }
-                for (&position, least) in group.iter().zip(&best) {
-                    match *least {
-                        [Some(light), Some(dark)] if light != dark => {
-                            modules[position] = dark < light;
-                            // Three colors that agree make a module certain.
-                            let certainty = i64::from(QRCode::MAX_CONFIDENCE)
-                                * (dark - light).abs()
-                                / (3 * references.limit);
-                            confidence[position] =
-                                u8::try_from(certainty).unwrap_or(QRCode::MAX_CONFIDENCE);
-                        }
-                        [Some(_), Some(_)] => {}
-                        [light, _] => {
-                            modules[position] = light.is_none();
-                            confidence[position] = QRCode::MAX_CONFIDENCE;
-                        }
-                    }
-                }
-            }
-        }
-        (modules, confidence)
+        assert!(function.size() == size && own.size() == size);
+        let known: Vec<u8> = function
+            .cells()
+            .iter()
+            .map(|known| known.map_or(RCQR1Kernels::UNDECIDED, u8::from))
+            .collect();
+        // Squared distances of colors in eighths, and the limits that follow from
+        // them, are below 2^28; four of them still fit.
+        let limit = i32::try_from(references.limit).unwrap_or(1 << 28);
+        let processor = Processor::shared()?;
+        let values = processor.buffer::<u8>(size * size)?;
+        let confidence = processor.buffer::<u8>(size * size)?;
+        let kernel = RCQR1Kernels::reconcile(
+            &processor.upload(colors.cells().as_flattened())?,
+            &references.upload(processor)?,
+            limit.min(1 << 28),
+            &processor.upload(&known)?,
+            Processor::count(size)?,
+            &values,
+            &confidence,
+        );
+        processor.run(kernel, [Processor::count(size.div_ceil(2))?; 2])?;
+        let (values, confidence) = (values.read()?, confidence.read()?);
+        let modules = Grid::from_fn(size, |row, column| match values[row * size + column] {
+            RCQR1Kernels::UNDECIDED => own[(row, column)],
+            value => value == 1,
+        });
+        let confidence = Grid::from_fn(size, |row, column| confidence[row * size + column]);
+        Ok((modules, confidence))
     }
 }
 
@@ -823,7 +806,7 @@ impl RCQRBase for RCQR1 {
         RCQR1::code(self)
     }
 
-    fn colors(&self) -> Grid<RGB> {
+    fn colors(&self) -> Result<Grid<RGB>, Error> {
         RCQR1::colors(self)
     }
 

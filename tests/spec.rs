@@ -396,7 +396,10 @@ fn common_interface() {
         assert_eq!(T::VERSION, 1);
         let reading = T::read(&symbol.to_raster().unwrap()).unwrap();
         assert_eq!(reading.code(), symbol.code());
-        T::read_colors(&symbol.colors()).unwrap().text().unwrap()
+        T::read_colors(&symbol.colors().unwrap())
+            .unwrap()
+            .text()
+            .unwrap()
     }
     assert_eq!(round_trip::<RCQR>("interface"), "interface");
 }
@@ -799,12 +802,30 @@ fn luma_between_pixels() {
 fn locator_finds_the_corners() {
     let symbol = RCQR1::from_text("https://nercone.dev/").unwrap();
     let raster = symbol.to_raster(5, 4).unwrap();
-    let location = QRLocator::locate(&raster).next().unwrap();
+    let location = QRLocator::locate(&raster).unwrap().next().unwrap().unwrap();
     assert_eq!((location.size, location.inverted), (25, true));
     for (x, y) in [(0.0, 0.0), (25.0, 0.0), (0.0, 25.0), (25.0, 25.0)] {
         let (u, v) = location.transform.apply(x, y).unwrap();
         assert!((u - (x + 4.0) * 5.0).abs() < 0.5 && (v - (y + 4.0) * 5.0).abs() < 0.5);
     }
+}
+
+#[test]
+fn readings_tell_where_the_symbol_is() {
+    let symbol = RCQR1::from_text("https://nercone.dev/").unwrap();
+    let raster = symbol.to_raster(8, 4).unwrap();
+    let reading = RCQR1::read(&raster).unwrap();
+    let corners = reading.location().unwrap().corners().unwrap();
+    let (near, far) = (32.0, 32.0 + 8.0 * symbol.size() as f64);
+    for ((x, y), (ex, ey)) in
+        corners
+            .into_iter()
+            .zip([(near, near), (far, near), (near, far), (far, far)])
+    {
+        assert!((x - ex).hypot(y - ey) < 1.0, "{x} {y}");
+    }
+    let colors = symbol.colors().unwrap();
+    assert!(RCQR1::read_colors(&colors).unwrap().location().is_none());
 }
 
 #[test]

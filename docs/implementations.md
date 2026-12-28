@@ -7,7 +7,7 @@ RCQR has two implementations, Python and Rust. Both follow the specification ([s
 | Python | `src` (`*.py`, `pyproject.toml` at the root) | `from rcqr import RCQR` | `rcqr` |
 | Rust | `src` (`Cargo.toml` at the root) | `rcqr` crate | `cargo run --release --` |
 
-Python needs no package besides its standard library. Rust uses `clap` (command line), `png` (images) and `encoding_rs` (Shift JIS).
+Python needs no package besides its standard library. Rust uses `mibri` (parallel computation), `clap` (command line), `png` (images) and `encoding_rs` (Shift JIS), and needs Rust 1.98 or later.
 
 ## Versions
 
@@ -75,8 +75,9 @@ Text:        https://nercone.dev/
 | Colors of the modules | `colors()` | `colors()` |
 | Read an image | `RCQR1.read(raster)` | `RCQR1::read(&raster)` |
 | Read module colors | `RCQR1.read_colors(colors)` | `RCQR1::read_colors(&colors)` |
-| What was read | `text`, `code`, `layered`, `restored` | `text()`, `code()`, `layered()`, `restored()` |
+| What was read | `text`, `code`, `layered`, `restored`, `location` | `text()`, `code()`, `layered()`, `restored()`, `location()` |
 | Image from pixels | `Raster(width, height, rgb)` | `Raster::new(width, height, rgb)` |
+| … with other formats | | `Raster::from_pixels(width, height, stride, format, data)` |
 | PNG | `Raster.from_png(data)`, `to_png()` | `Raster::from_png(data)`, `to_png()` |
 
 An SVG image has one `path` for each layer and one for the front. In each, modules that share edges are merged into one shape; modules that only touch at a corner stay apart.
@@ -93,6 +94,30 @@ An application that finds symbols by itself can pass the color of each module to
 Python reports input it cannot use (images, colors, text, options) as `ValueError`; Rust returns `rcqr::Error`. The messages are the same, except for failures that only one implementation has. Wrong use of the API, such as a place outside the symbol or a value of the wrong type, raises Python's usual exceptions (`IndexError`, `TypeError`) and panics in Rust where its documentation says so.
 
 The QR code implementation (`QRCode`, `QRSegment`, `QRLocator` in `helpers`) and the codecs it uses know nothing about RCQR and can be used on their own. `QRCode.decode` takes a confidence for each module, for readers with other sources of reliability information.
+
+`location` tells where the symbol is in the image: `corners` gives its four corners in pixels.
+
+### The device that computes (Rust)
+
+The Rust implementation computes with [Mibri](https://github.com/nercone-dev/mibri), on up to four threads of the processor. That is the fastest device for images of any size that was measured ([.docs/design.md](../.docs/design.md#computing-with-mibri)). To use a GPU all the same, set the environment variable `MIBRI_BACKEND` to `metal`, `vulkan`, `cuda` or `hip`, or choose a device before anything else is done with the library. The program needs the crate `mibri`, too, in the version that `rcqr` uses:
+
+```rust
+use mibri::BackendKind;
+use rcqr::helpers::Processor;
+
+Processor::open(BackendKind::Metal)?.share().ok();
+```
+
+`Processor::options` has the options for a device of your own, such as one with a single thread for a server that reads many images at once. The features `metal`, `vulkan`, `cuda` and `hip` bring the backends for GPUs, and are on by default; none needs anything installed to build. Leave them out with `default-features = false`.
+
+If the device fails or has too little memory, functions return `Error::Device` or `Error::OutOfMemory`, and `Error::Backend` if `MIBRI_BACKEND` has another value. A GPU that computes only with `f32`, as Apple's do, can give another result than the processor for an image that can barely be read.
+
+The kernels are compiled as a part of the crate. In a build without optimization they are slow, so programs that use the library should optimize it in debug builds, too:
+
+```toml
+[profile.dev.package.rcqr]
+opt-level = 2
+```
 
 ### Text and character sets
 
@@ -112,11 +137,22 @@ The QR code implementation (`QRCode`, `QRSegment`, `QRLocator` in `helpers`) and
 - `Raster.from_png` refuses images of more than 2^26 pixels before decompressing them. The limit can be changed (`max_pixels`, `from_png_within`).
 - The time grows with the number of pixels, and with the number of patterns that look like a symbol but cannot be read. Python takes up to about a second per megapixel for an ordinary image, but about ten seconds for a large, badly damaged symbol, and up to a minute for the worst images made to be slow that were found, files of a few KB. Rust took 0.1 seconds and up to a second for these. Scale large images down first; 4 pixels per module are enough. Applications that read untrusted images should lower the limit on pixels and set a time limit.
 
+## Changes in the Rust library since 0.2
+
+- Rust 1.98 or later is needed.
+- These return a `Result` now: `colors`, `Raster::to_luma`, `QRCode::penalty`, `QRLocator::{new, from_luma, locate}` and the items of its iterators, `RCQR1References::with_noise` and `RCQR1::reconcile`.
+- `Error` has new variants, and further ones can come (`#[non_exhaustive]`).
+- `RCQRBase::colors` and the new `RCQRReading::location` have to be implemented accordingly.
+- `QRCode::correct` became `correct_all`, for all blocks at once.
+- `QRCode::mask_bit`, `QRLocator::{dark, module_of}`, `ReedSolomon::{divide, evaluate, syndromes, berlekamp_massey}` and `RCQR1References::costs` are gone: kernels do their work.
+
 ## Differences between the implementations
 
 - Rust has a separate `RCQR1Options`; Python has keyword arguments.
 - Rust holds modules in a `Grid`, indexed by `(row, column)`; Python in nested sequences.
 - The PNG files have the same pixels, but not the same bytes.
+- Rust functions that compute return a `Result` where Python has nothing to report, as `colors` and `to_luma`: the device can fail.
+- `Raster::from_pixels`, for pixels with opacity, blue first or with bytes between rows, is in Rust only.
 - Python's argparse accepts abbreviated long options (`--pal`), a repeated option (the last one counts) and a TEXT such as `-5`; Rust refuses them. Put `--` before a TEXT that starts with `-`. An argument that is not UTF-8 gives exit status 1 in Python and 2 in Rust.
 - Both refuse PNG images that violate the format, but not in every case the same ones. Valid images give the same pixels, except that Rust ignores the transparent color of a grayscale image of less than 8 bits if its unused bits are set.
 
@@ -127,4 +163,5 @@ Shared test vectors live in `testdata/` (section 9 of the specification). They w
 ```
 uv run --with pytest pytest tests     # Python: tests/test_*.py
 cargo test                            # Rust: tests/*.rs
+MIBRI_BACKEND=metal cargo test        # The same on a GPU
 ```

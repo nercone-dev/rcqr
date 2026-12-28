@@ -1,10 +1,14 @@
+use crate::error::Error;
+use crate::helpers::Mirrored;
+use mibri::Buffer;
+
 /// The brightness of an image: one value of 0 to 255 per pixel, row by row
 /// from the top left. Made by [`crate::helpers::Raster::to_luma`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Luma {
     width: usize,
     height: usize,
-    data: Vec<u8>,
+    data: Mirrored<u8>,
 }
 
 impl Luma {
@@ -12,6 +16,15 @@ impl Luma {
     ///
     /// Unless there is at least one pixel and `data` has one value for each.
     pub fn new(width: usize, height: usize, data: Vec<u8>) -> Luma {
+        Self::from_mirrored(width, height, Mirrored::new(data))
+    }
+
+    /// The same as [`Self::new`], for data that may be on the device already.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::new`] does.
+    pub fn from_mirrored(width: usize, height: usize, data: Mirrored<u8>) -> Luma {
         assert!(!data.is_empty() && width.checked_mul(height) == Some(data.len()));
         Luma {
             width,
@@ -26,6 +39,11 @@ impl Luma {
 
     pub fn height(&self) -> usize {
         self.height
+    }
+
+    /// The values on the shared [`crate::helpers::Processor`].
+    pub fn buffer(&self) -> Result<&Buffer<u8>, Error> {
+        self.data.buffer()
     }
 
     /// # Panics
