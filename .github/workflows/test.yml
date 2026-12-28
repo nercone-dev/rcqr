@@ -1,7 +1,8 @@
 name: Test
 
-# The Python and Rust implementations, through nercone-dev/workflows. Runs on pushes to main
-# and on pull requests, and is called from release.yml.
+# The Python and Rust implementations, the C interface and the applications for Android and
+# iOS, through nercone-dev/workflows. Runs on pushes to main and on pull requests, and is
+# called from release.yml.
 
 on:
   push:
@@ -34,6 +35,15 @@ jobs:
     with:
       build-rust: true
       build-python: true
+      build-android: true
+      android-directory: apps/android
+      android-ndk: 30.0.16248370
+      # macos-latest has Xcode 26, and the application needs 27.
+      build-ios: true
+      ios-runner: xcode-27
+      ios-project: apps/ios/RCQR.xcodeproj
+      ios-scheme: RCQR
+      ios-rust-targets: aarch64-apple-ios aarch64-apple-ios-sim
 
   test:
     name: Test
@@ -65,3 +75,27 @@ jobs:
       test-rust: true
       test-rust-deny: true
       test-osv: true
+      # crates/rcqr-ffi. The static link is also checked by AddressSanitizer.
+      test-ffi: true
+      ffi-build-command: cargo build --locked -p rcqr-ffi
+      ffi-library: rcqr_ffi
+      ffi-library-directory: target/debug
+      ffi-static-libs: -fsanitize=address -lm -lpthread -ldl
+      ffi-sources: crates/rcqr-ffi/tests/ffi.c
+      ffi-include: crates/rcqr-ffi/include
+      # The Build has made the release of the application.
+      test-android: true
+      android-directory: apps/android
+      android-ndk: 30.0.16248370
+      android-test-tasks: :app:testDebugUnitTest :app:lintDebug --stacktrace
+      test-ios: true
+      ios-runner: xcode-27
+
+  # Whether both applications have the texts of apps/strings.json (.docs/applications.md).
+  texts:
+    name: Test texts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: nercone-dev/workflows/actions/checkout@main
+      - name: Compare the texts of the applications with apps/strings.json
+        run: python3 apps/strings.py --check

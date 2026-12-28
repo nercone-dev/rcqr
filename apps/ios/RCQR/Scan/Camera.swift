@@ -1,0 +1,224 @@
+@preconcurrency import AVFoundation
+import Synchronization
+
+/// The back camera, whose frames are read one at a time.
+nonisolated final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+    /// What a frame showed, with its corners from (0, 0) to (1, 1) as the camera sees them.
+    struct Sight: Sendable {
+        let reading: CodeReading
+        let corners: [CGPoint]
+    }
+
+    enum Event: Sendable {
+        /// The camera runs.
+        case running
+        /// The camera cannot be used, for now or at all.
+        case trouble(Trouble)
+        /// Whether the light is on.
+        case torch(Bool)
+        /// What a frame showed, `nil` for nothing.
+        case sight(Sight?)
+    }
+
+    /// Why the camera does not work.
+    enum Trouble: Sendable {
+        /// Another app uses it, or is on the screen beside this one.
+        case inUse
+        /// A restriction of the device forbids it.
+        case disabled
+        case failed
+    }
+
+    /// A function held directly in a generic type such as `Mutex` is wrapped once more each time
+    /// it is read, until calling it overflows the stack. In a structure of its own it is not.
+    private struct Handler: Sendable {
+        let run: @Sendable (Event) -> Void
+    }
+
+    let session: AVCaptureSession = AVCaptureSession()
+    /// `nil` if there is none.
+    let device: AVCaptureDevice? = Camera.find()
+    // Starting, stopping and settings, which take long, happen here one after another.
+    private let control: DispatchQueue = DispatchQueue(label: "dev.nercone.rcqr.camera")
+    private let frames: DispatchQueue = DispatchQueue(label: "dev.nercone.rcqr.frames", qos: .userInitiated)
+    private let handler: Mutex<Handler?> = Mutex(nil)
+    /// The time of the last frame that was read. Only used on `frames`.
+    private var last: CMTime = .invalid
+    /// More frames in a second would hardly find a code sooner, but use up the battery.
+    private static let interval: CMTime = CMTime(value: 80, timescale: 1000)
+    // Only used on `control`.
+    private var isConfigured: Bool = false
+    private var base: CGFloat = 1
+    private var isWanted: Bool = false
+    private var torch: NSKeyValueObservation?
+
+    static var permission: AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .video) }
+
+    override init() {
+        super.init()
+        let center = NotificationCenter.default
+        for (name, action) in [
+            (AVCaptureSession.wasInterruptedNotification, #selector(interrupted)),
+            (AVCaptureSession.interruptionEndedNotification, #selector(resumed)),
+            (AVCaptureSession.runtimeErrorNotification, #selector(failed)),
+        ] {
+            center.addObserver(self, selector: action, name: name, object: session)
+        }
+    }
+
+    /// Cameras that change to a lens for short distances by themselves come first.
+    private static func find() -> AVCaptureDevice? {
+        AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInTripleCamera, .builtInDualWideCamera, .builtInWideAngleCamera],
+            mediaType: .video, position: .back
+        ).devices.first
+    }
+
+    /// Starts the camera. `handler` gets what happens, on any thread.
+    func start(_ handler: @escaping @Sendable (Event) -> Void) {
+        self.handler.withLock { $0 = Handler(run: handler) }
+        control.async { [self] in
+            isWanted = true
+            guard configure() else { return send(.trouble(.failed)) }
+            if !session.isRunning { session.startRunning() }
+            // While it is interrupted, the notification for that tells so.
+            if session.isRunning { send(.running) }
+        }
+    }
+
+    func stop() {
+        handler.withLock { $0 = nil }
+        control.async { [self] in
+            isWanted = false
+            if session.isRunning { session.stopRunning() }
+        }
+    }
+
+    /// Turns the light on or off, and tells whether it is on then.
+    func setTorch(_ isOn: Bool) {
+        control.async { [self] in
+            guard let device, device.hasTorch else { return }
+            if (try? device.lockForConfiguration()) != nil {
+                if device.isTorchModeSupported(isOn ? .on : .off), !isOn || device.isTorchAvailable {
+                    device.torchMode = isOn ? .on : .off
+                }
+                device.unlockForConfiguration()
+            }
+            send(.torch(device.torchMode == .on))
+        }
+    }
+
+    /// Makes the picture larger by a factor, from what it was at the start up to eight times.
+    func zoom(by factor: CGFloat) {
+        control.async { [self] in
+            guard let device, isConfigured, (try? device.lockForConfiguration()) != nil else { return }
+            let most = min(base * 8, device.maxAvailableVideoZoomFactor)
+            device.videoZoomFactor = min(max(device.videoZoomFactor * factor, base), most)
+            device.unlockForConfiguration()
+        }
+    }
+
+    /// Focuses on a place from (0, 0) to (1, 1) as the camera sees it, until the picture changes.
+    func focus(at place: CGPoint) {
+        control.async { [self] in
+            guard let device, isConfigured, (try? device.lockForConfiguration()) != nil else { return }
+            if device.isFocusPointOfInterestSupported, device.isFocusModeSupported(.continuousAutoFocus) {
+                device.focusPointOfInterest = place
+                device.focusMode = .continuousAutoFocus
+            }
+            if device.isExposurePointOfInterestSupported, device.isExposureModeSupported(.continuousAutoExposure) {
+                device.exposurePointOfInterest = place
+                device.exposureMode = .continuousAutoExposure
+            }
+            device.unlockForConfiguration()
+        }
+    }
+
+    private func send(_ event: Event) {
+        handler.withLock { $0 }?.run(event)
+    }
+
+    @objc private func interrupted(_ notification: Notification) {
+        let value = notification.userInfo?[AVCaptureSessionInterruptionReasonKey] as? Int
+        switch value.flatMap(AVCaptureSession.InterruptionReason.init) {
+        case .videoDeviceNotAvailableInBackground:
+            // Nobody sees it, and it goes on by itself.
+            break
+        case .videoDeviceInUseByAnotherClient, .videoDeviceNotAvailableWithMultipleForegroundApps:
+            send(.trouble(.inUse))
+        default:
+            send(.trouble(.failed))
+        }
+    }
+
+    @objc private func resumed() { send(.running) }
+
+    @objc private func failed(_ notification: Notification) {
+        let error = notification.userInfo?[AVCaptureSessionErrorKey] as? AVError
+        control.async { [self] in
+            guard isWanted else { return }
+            guard error?.code == .mediaServicesWereReset else { return send(.trouble(.failed)) }
+            session.startRunning()
+            send(session.isRunning ? .running : .trouble(.failed))
+        }
+    }
+
+    private func configure() -> Bool {
+        if isConfigured { return true }
+        guard let device, let input = try? AVCaptureDeviceInput(device: device) else { return false }
+        let output = AVCaptureVideoDataOutput()
+        output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+        // While a frame is read, the newer ones are left out.
+        output.alwaysDiscardsLateVideoFrames = true
+        output.setSampleBufferDelegate(self, queue: frames)
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        guard session.canSetSessionPreset(.hd1280x720), session.canAddInput(input) else { return false }
+        session.sessionPreset = .hd1280x720
+        session.addInput(input)
+        guard session.canAddOutput(output) else {
+            session.removeInput(input)
+            return false
+        }
+        session.addOutput(output)
+        if (try? device.lockForConfiguration()) != nil {
+            if device.isAutoFocusRangeRestrictionSupported { device.autoFocusRangeRestriction = .near }
+            // A camera that begins with the ultra wide lens is to show what the wide one does.
+            if device.constituentDevices.first?.deviceType == .builtInUltraWideCamera,
+               let factor = device.virtualDeviceSwitchOverVideoZoomFactors.first {
+                device.videoZoomFactor = CGFloat(truncating: factor)
+            }
+            device.unlockForConfiguration()
+        }
+        // The system can turn it off, too, as when the device gets hot.
+        torch = device.observe(\.isTorchActive, options: .new) { [weak self] device, _ in
+            self?.send(.torch(device.isTorchActive))
+        }
+        // As far as the picture was asked for, and no further than it is of use.
+        base = device.videoZoomFactor
+        isConfigured = true
+        return true
+    }
+
+    func captureOutput(
+        _ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection
+    ) {
+        let now = sample.presentationTimeStamp
+        guard !last.isValid || now - last >= Self.interval || now < last, let frame = sample.imageBuffer else { return }
+        last = now
+        process(frame)
+    }
+
+    /// Reads a frame if somebody waits for what it shows.
+    func process(_ frame: CVPixelBuffer) {
+        guard let handler = handler.withLock({ $0 }) else { return }
+        handler.run(.sight(Self.sight(of: frame)))
+    }
+
+    static func sight(of frame: CVPixelBuffer) -> Sight? {
+        guard let reading = try? CodeReading(frame: frame) else { return nil }
+        let width = CGFloat(CVPixelBufferGetWidth(frame))
+        let height = CGFloat(CVPixelBufferGetHeight(frame))
+        return Sight(reading: reading, corners: reading.corners.map { CGPoint(x: $0.x / width, y: $0.y / height) })
+    }
+}

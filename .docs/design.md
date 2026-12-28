@@ -160,6 +160,22 @@ The code of the kernels is a part of the crate, so it needs optimization in debu
 
 A parameter for the device in every function was considered. It would have made each signature differ from that of the Python implementation, for a choice that a program makes once.
 
+## Applications
+
+`apps/ios` (SwiftUI) and `apps/android` (Jetpack Compose) make and read symbols on phones and tablets. What they have in common, and where they differ on purpose, is in [applications.md](applications.md).
+
+- Both use the Rust implementation, so that they read what the library reads: iOS through the C interface (`crates/rcqr-ffi`), Android through `crates/rcqr-jni`. UniFFI, which writes such bindings, was considered. The interface has a dozen functions, and by hand a camera frame gets to Rust without a copy, and there is no further runtime (JNA) in the Android application.
+- The user interfaces are native rather than shared: each follows its system, and the logic they would share is in Rust already.
+- The bridges are built without the GPU backends, for the reasons above.
+- Neither application uses the network. On Android it has no permission for it; iOS knows no such permission. Both store only what the user saves, and ask for the camera only after a button that says so was pressed.
+- The Android application uses no part of Google Play services, and leaves out the parts of AndroidX that would contact it.
+- Codes are read by RCQR's own reader alone. Those of the systems (Vision, ML Kit) do not know the layers, and ML Kit needs Google Play services or a closed library.
+- A link that was read is shown as a whole, and opened only when the user presses the button. Only `http` and `https` are offered, as other schemes can start applications.
+- The file of saved codes is never replaced by an empty one. If it is damaged, it is put aside and can be exported. If it cannot be read at the moment, as while the device is locked, or a newer version wrote it, nothing is saved until that changes. A change counts only once it is written.
+- After a result was closed, the same code is left out until it was out of sight for 0.6 seconds. Otherwise the result would open again at once, and leave no time to do anything else.
+- On iOS, what handles the frames of the camera is held in a structure (`Camera.Handler`). A function held directly in a `Mutex` is wrapped once more each time it is read, and after about 2,500 frames without a code the application ended with a stack overflow.
+- Images are limited by their number of pixels, not by a side, as codes in long screenshots became too small to read.
+
 ## Implementations
 
 - The QR code implementation is part of the project. Existing libraries take a matrix of bits, or an image, but not a confidence per module, and that is what makes the layers useful to the error correction.

@@ -1,0 +1,62 @@
+# The applications
+
+What `apps/ios` and `apps/android` have in common, and where they differ on purpose. A change to one of them is a change to both, unless it is in the list of differences.
+
+## Texts
+
+`apps/strings.json` is the only source of texts. `python3 apps/strings.py` writes the files of both applications from it, and `--check`, which CI runs, fails if they differ from it or if an application does not use one of its texts. A text for one of them only says so (`"only"`).
+
+- iOS takes the English text as the key, as is usual there, so the code shows what is on the screen. Android takes the id.
+- A code is a *code* (コード), not a symbol. Its colors together are a *palette* (配色); the picture chosen for reading is an *image* (画像), whether it is a photo or a file.
+
+## Screens
+
+| Screen | Both |
+|---|---|
+| Create | In this order: text with a button to clear it, preview, on Android the actions, palettes, who can read the code if not everybody can, error correction with a sentence about the chosen level. In wide windows the preview is beside the rest |
+| Palettes | Dark, Light, Vivid, those of the user, *Other* for the colors of a saved code that are none of these, *New*. Below them a button to edit the chosen palette or a copy of it |
+| Thumbnail of a palette | On the background, the layers over each other at half opacity where a code shows them (green top left, blue to its right, red below), and the front in the lower right |
+| Palette editor | A form with a preview that stays in sight: above it, or beside it in low windows. It has the text that is being made. Then who can read it, the name, the colors of code and background, the layers with an explanation. Each row has the name, the hexadecimal value and the color, and opens the color picker, above which the preview can be seen. Leaving with changes asks first |
+| Scan | An explanation before the camera is asked for. The picture with an outline around the code, a hint while there is none, and *Show result* while a code is in sight whose result was closed. Photos and files as other sources |
+| Result | What it is (RCQR or QR code) with the number of restored modules, the text, for a link the button to open it with the server that it leads to, then copy, share, save, use in Create |
+| Saved | The newest first, with a preview, the text, the date and the level. Licenses are reached from here |
+
+Behaviour that is the same:
+
+- The camera reads a frame at most every 80 ms. It stops while a result, a picker or another screen is in front, and the last picture stays behind the result.
+- A code is news once, and again after it was out of sight for 0.6 seconds. Codes that were in sight when the camera stopped get 3 seconds to be seen again.
+- Characters that nobody sees or that reorder others are written out (`\u{202E}`) wherever a text of unknown origin is shown: those with the Unicode property `Default_Ignorable_Code_Point`, controls, marks of direction, U+2028, U+2029 and U+2800. Joiners and variation selectors are not, as emoji, names and some scripts need them. Only complete `http` and `https` links without any of these, and without escapes in the name of the server, can be opened, and the server is shown in ASCII, as letters of other scripts can look like Latin ones.
+- *Save* keeps the same code (text, palette, level) only once, and the button says *Saved* then. From a result, it takes the palette chosen in Create and the level of the code that was read.
+- Images are read with up to 32 million pixels. Where they are transparent they are taken for white, and for black if there is no code then. The image stays behind the result, with an outline. Reading can be cancelled, and leaving the screen does so.
+- A palette without a name gets the usual one. Several can have the same colors; the one that was chosen or saved last is the chosen one.
+- What is saved, and what happens if that file cannot be read, is in [design.md](design.md#applications).
+
+- The image or the last picture of the camera is behind the result, cut to the surroundings of the code, whose outline has a white edge.
+- Failures of saving stay until they were read; successes are shown for a moment.
+- The picture of the camera can be made larger with two fingers, and a tap focuses.
+- Both platforms have the same table of links in their tests (`TextTests.swift`, `LinkTest.kt`).
+
+## Testing and releasing
+
+The applications are a part of `test.yml` and `release.yml`, like everything else here. There is no workflow of their own: a release would then not wait for their tests, nor have the APK.
+
+- [nercone-dev/workflows](https://github.com/nercone-dev/workflows) builds, tests, signs and releases both applications, and tests the C interface with `test-ffi`. The Build writes the version of the release into `app/build.gradle.kts` and `project.pbxproj`. Only the job `texts`, for `apps/strings.json`, is in `test.yml` itself.
+- Android: a release needs the secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_PASSWORD`, and the variable `ANDROID_KEY_ALIAS`. Without them it stops before anything is published. Later versions must be signed with the same key, or Android does not install them over the earlier ones.
+- iOS: a release always has an unsigned .ipa. With the secrets `IOS_CERTIFICATE_BASE64`, `IOS_CERTIFICATE_PASSWORD` and `IOS_PROVISIONING_PROFILE_BASE64` it also has a signed one, which the devices in that profile can install. Everybody who downloads that one can read the identifiers of these devices and the name of the certificate's owner in it, so set the secrets only if both may be public.
+- The jobs for iOS run on `xcode-27`, as `macos-latest` has Xcode 26.
+
+## Differences
+
+Each application follows the guidelines of its system: Apple's Human Interface Guidelines, and Material 3 Expressive.
+
+| | iOS | Android | Reason |
+|---|---|---|---|
+| Actions of Create | In the toolbar: save, and a menu with the image and the two formats | Under the preview: a split button for sharing, whose menu has the same entries, and *Save* beside it | Toolbars are for the actions of a screen on iOS; Material has the split button for a choice with a default |
+| Color picker | That of the system | A sheet with sliders and a field | Android has none |
+| Deleting | Asks for palettes; codes are swiped away or removed in edit mode | Offers to undo in a snackbar | What is usual there |
+| Sources for images | A menu in the toolbar | Buttons in a floating toolbar, with the light | Same |
+| Problems with an image, and with saving | Alerts | Snackbars for an image, dialogs for saving | iOS has nothing like a snackbar for what must be read |
+| Where *Save image* saves | In the photos | In the photos; on Android 8 and 9 in a place that the user chooses | Older versions would need access to all files |
+| Limit for images | 32 million pixels | The same, or less if the device has little free memory | Old devices with Android have little memory |
+| What was typed but not saved, if the system ends the application | Gone | There again | Android keeps this state itself, and expects it back. iOS would write it to a file of the application, and only what the user saves is to be stored |
+| Colors of the application | Its own accent color | Those of the wallpaper, if the system has them | Same |

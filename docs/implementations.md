@@ -9,7 +9,7 @@ RCQR has two implementations, Python and Rust. Both follow the specification ([s
 
 Python needs no package besides its standard library. Rust uses `mibri` (parallel computation), `clap` (command line), `png` (images) and `encoding_rs` (Shift JIS), and needs Rust 1.98 or later.
 
-The Rust implementation can also be used from C ([below](#c)).
+The Rust implementation can also be used from C ([below](#c)), and is what the [applications for iOS and Android](applications.md) use.
 
 ## Versions
 
