@@ -118,7 +118,7 @@ class Strings:
     def unused(self) -> List[str]:
         swift = "\n".join(f.read_text(encoding="utf-8") for f in self.IOS.rglob("*.swift"))
         # An interpolation stands for an argument.
-        literals = {re.sub(r"\\\((?:[^()]|\([^()]*\))*\)", "%", literal) for literal in re.findall(r'"((?:[^"\\\n]|\\\((?:[^()\n]|\([^()\n]*\))*\)|\\.)*)"', swift)}
+        literals = {re.sub(r"\\\((?:[^()]|\([^()]*\))*\)", "%", literal) for literal in re.findall(r'"((?:[^"\\\n]|\\\((?:[^()\n]|\([^()\n]*\))*\)|\\[^(\n])*)"', swift)}
         kotlin = "\n".join(f.read_text(encoding="utf-8") for f in (self.ANDROID / "kotlin").rglob("*.kt"))
         out = [f"ios: {text['id']}" for text in self.texts("ios") if re.sub(r"%(?:@|lld)", "%", self.ios_key(text)) not in literals]
         return out + [f"android: {text['id']}" for text in self.texts("android") if not re.search(rf"\bR\.(?:string|plurals)\.{text['id']}\b", kotlin)]
