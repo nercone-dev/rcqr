@@ -1,0 +1,20 @@
+[package]
+name = "rcqr-ffi"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+description = "C interface of RCQR"
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+name = "rcqr_ffi"
+crate-type = ["staticlib", "cdylib"]
+
+[dependencies]
+# Only the processor: phones and tablets read a frame faster there than a GPU
+# answers (.docs/design.md).
+rcqr = { path = "../..", default-features = false }

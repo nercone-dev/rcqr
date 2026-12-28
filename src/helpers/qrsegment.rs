@@ -99,8 +99,8 @@ impl QRSegment {
                 if data.len() % 2 != 0 {
                     return Err(Error::Kanji);
                 }
-                for pair in data.chunks_exact(2) {
-                    Self::kanji_value(pair[0], pair[1])?;
+                for &[first, second] in data.as_chunks().0 {
+                    Self::kanji_value(first, second)?;
                 }
             }
             _ => {}
@@ -234,8 +234,8 @@ impl QRSegment {
                 }
             }
             QRMode::Kanji => {
-                for pair in self.data.chunks_exact(2) {
-                    out.write(Self::kanji_value(pair[0], pair[1])?, 13)?;
+                for &[first, second] in self.data.as_chunks().0 {
+                    out.write(Self::kanji_value(first, second)?, 13)?;
                 }
             }
             QRMode::ECI => {

@@ -37,7 +37,10 @@ with open("photo.png", "rb") as file:
 ```
 
 ## 実装
-Python(`rcqr` パッケージ)とRust(`rcqr` クレート)の2つの実装が `src` にあり、どちらも同じライブラリインターフェースとコマンドラインツールを備えています。詳しくは[docs/implementations.md](docs/implementations.md)(英語)を参照してください。
+Python(`rcqr` パッケージ)とRust(`rcqr` クレート)の2つの実装が `src` にあり、どちらも同じライブラリインターフェースとコマンドラインツールを備えています。詳しくは[docs/implementations.md](docs/implementations.md)(英語)を参照してください。Rust実装の計算には[Mibri](https://github.com/nercone-dev/mibri)を使っており、C言語からも利用できます。
+
+## アプリ
+iOS(`apps/ios`)とAndroid(`apps/android`)向けのアプリがあります。好きな配色でRCQRを作り、カメラや既存の画像から読み取れます。ネットワークは使用しません。詳しくは[docs/applications.md](docs/applications.md)(英語)を参照してください。
 
 ## ライセンス
 このリポジトリのソースコードとライブラリは、MITライセンスのもとで自由に利用できます。

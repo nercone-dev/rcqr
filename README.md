@@ -37,7 +37,10 @@ with open("photo.png", "rb") as file:
 ```
 
 ## Implementations
-Python and Rust, both in `src` (the `rcqr` package and the `rcqr` crate), are the two implementations, each with the same library interface and command line tool. See [docs/implementations.md](https://github.com/nercone-dev/rcqr/blob/main/docs/implementations.md).
+Python and Rust, both in `src` (the `rcqr` package and the `rcqr` crate), are the two implementations, each with the same library interface and command line tool. See [docs/implementations.md](https://github.com/nercone-dev/rcqr/blob/main/docs/implementations.md). The Rust implementation computes with [Mibri](https://github.com/nercone-dev/mibri), and can be used from C, too.
+
+## Applications
+There are applications for iOS (`apps/ios`) and Android (`apps/android`) that make RCQRs in colors of your choice, and read them with the camera or from images. They do not use the network. See [docs/applications.md](https://github.com/nercone-dev/rcqr/blob/main/docs/applications.md).
 
 ## License
 The source code and libraries in this repository are freely available under the MIT License.

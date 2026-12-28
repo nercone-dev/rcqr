@@ -1,0 +1,42 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "NSCameraUsageDescription": {
+      "comment": "NSCameraUsageDescription",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The camera is only used while the Scan screen is open. Pictures are read on this device, and neither kept nor sent."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "カメラはスキャン画面を開いている間だけ使います。映像はこの端末の中で読み取り、保存も送信もしません。"
+          }
+        }
+      }
+    },
+    "NSPhotoLibraryAddUsageDescription": {
+      "comment": "NSPhotoLibraryAddUsageDescription",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Images of codes are added to your photos when you choose Save image."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「画像を保存」を選んだときに、コードの画像を写真に追加します。"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

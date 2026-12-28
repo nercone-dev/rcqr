@@ -1,15 +1,46 @@
+[workspace]
+members = [".", "crates/rcqr-ffi", "crates/rcqr-jni"]
+default-members = ["."]
+
+[workspace.lints.clippy]
+# Acronyms are written in capitals.
+upper_case_acronyms = "allow"
+
 [package]
 name = "rcqr"
 version = "0.2.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.98"
 license = "MIT"
 description = "QR Code, but more reliable with colors"
 repository = "https://github.com/nercone-dev/rcqr"
 # The repository also holds the Python implementation; the crate is only the Rust sources.
-include = ["/src/**/*.rs", "/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md"]
+include = ["/src/**/*.rs", "/build.rs", "/Cargo.toml", "/Cargo.lock", "/LICENSE", "/README.md"]
+
+[lints]
+workspace = true
+
+[features]
+default = ["metal", "vulkan", "cuda", "hip"]
+# The GPUs that a program can choose instead of the processor (docs/implementations.md).
+# None needs an SDK to build.
+metal = ["mibri/metal"]
+vulkan = ["mibri/vulkan"]
+cuda = ["mibri/cuda"]
+hip = ["mibri/hip"]
 
 [dependencies]
 clap = { version = "4.6.7", features = ["derive"] }
 encoding_rs = "0.8.35"
+mibri = { version = "1.0.0", default-features = false, features = ["cpu"] }
 png = "0.18.1"
+
+[dev-dependencies]
+mibri = { version = "1.0.0", default-features = false, features = ["cpu"] }
+
+[build-dependencies]
+mibri = { version = "1.0.0", default-features = false }
+
+# The kernels are a part of the crate, and slower than interpreted ones without optimization.
+[profile.dev]
+opt-level = 2

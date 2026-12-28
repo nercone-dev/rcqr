@@ -1,0 +1,4 @@
+module CRCQR {
+    header "../../../../crates/rcqr-ffi/include/rcqr.h"
+    export *
+}

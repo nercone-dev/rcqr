@@ -180,12 +180,14 @@ class RCQR1Reading(RCQRReading):
     than the corrected symbol has there.
     """
 
-    __slots__ = ("_code", "references", "restored")
+    __slots__ = ("_code", "references", "restored", "_location")
 
-    def __init__(self, code: QRCode, references: Optional[RCQR1References], restored: int) -> None:
+    def __init__(self, code: QRCode, references: Optional[RCQR1References], restored: int,
+                 location: Optional[QRLocation] = None) -> None:
         self._code: QRCode = code
         self.references: Optional[RCQR1References] = references
         self.restored: int = restored
+        self._location: Optional[QRLocation] = location
 
     @property
     def code(self) -> QRCode:
@@ -194,6 +196,10 @@ class RCQR1Reading(RCQRReading):
     @property
     def layered(self) -> bool:
         return self.references is not None
+
+    @property
+    def location(self) -> Optional[QRLocation]:
+        return self._location
 
     @property
     def text(self) -> str:
@@ -391,7 +397,8 @@ class RCQR1(RCQRBase):
                 else:
                     colors = QRLocator.sample(raster, location)
                 last = location
-                return cls.read_colors(colors)
+                reading = cls.read_colors(colors)
+                return RCQR1Reading(reading.code, reading.references, reading.restored, location)
             except ValueError as e:
                 problem = str(e)
         raise ValueError(problem)

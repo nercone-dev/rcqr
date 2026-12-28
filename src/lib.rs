@@ -10,6 +10,7 @@
 
 mod error;
 pub mod helpers;
+mod kernels;
 pub mod versions;
 
 pub use error::Error;

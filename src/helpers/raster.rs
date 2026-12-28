@@ -1,17 +1,67 @@
 use std::io::Cursor;
 
+use mibri::Buffer;
+use mibri::kernel::UInt3;
+
 use crate::error::Error;
-use crate::helpers::Luma;
+use crate::helpers::{Grid, Luma, Mirrored, Processor};
+use crate::kernels::RasterKernels;
 
 /// Red, green and blue, 0 to 255 each.
 pub type RGB = [u8; 3];
+
+/// The order of the 8-bit samples of a pixel in memory.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PixelFormat {
+    Gray,
+    /// Gray and its opacity.
+    GrayAlpha,
+    RGB,
+    /// With the opacity.
+    RGBA,
+    /// With a fourth sample that means nothing.
+    RGBX,
+    /// With the opacity.
+    BGRA,
+    /// With a fourth sample that means nothing.
+    BGRX,
+}
+
+impl PixelFormat {
+    /// The number of samples, and so of bytes, of a pixel.
+    pub fn samples(self) -> usize {
+        match self {
+            PixelFormat::Gray => 1,
+            PixelFormat::GrayAlpha => 2,
+            PixelFormat::RGB => 3,
+            PixelFormat::RGBA | PixelFormat::RGBX | PixelFormat::BGRA | PixelFormat::BGRX => 4,
+        }
+    }
+
+    /// The places of red, green and blue in a pixel.
+    pub fn order(self) -> [u32; 3] {
+        match self {
+            PixelFormat::Gray | PixelFormat::GrayAlpha => [0, 0, 0],
+            PixelFormat::RGB | PixelFormat::RGBA | PixelFormat::RGBX => [0, 1, 2],
+            PixelFormat::BGRA | PixelFormat::BGRX => [2, 1, 0],
+        }
+    }
+
+    /// Whether the last sample is the opacity.
+    pub fn has_alpha(self) -> bool {
+        matches!(
+            self,
+            PixelFormat::GrayAlpha | PixelFormat::RGBA | PixelFormat::BGRA
+        )
+    }
+}
 
 /// An image of 8-bit RGB pixels, row by row from the top left.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Raster {
     width: usize,
     height: usize,
-    data: Vec<u8>,
+    data: Mirrored<u8>,
 }
 
 impl Raster {
@@ -26,7 +76,97 @@ impl Raster {
         Ok(Raster {
             width,
             height,
-            data,
+            data: Mirrored::new(data),
+        })
+    }
+
+    /// The image in pixels of any format, whose rows begin `stride` bytes
+    /// apart. Pixels that are not opaque are blended with white.
+    pub fn from_pixels(
+        width: usize,
+        height: usize,
+        stride: usize,
+        format: PixelFormat,
+        data: &[u8],
+    ) -> Result<Raster, Error> {
+        let row = width.checked_mul(format.samples());
+        // The last row may end with its last pixel.
+        let size = height
+            .checked_sub(1)
+            .and_then(|rows| rows.checked_mul(stride))
+            .and_then(|rows| rows.checked_add(row?));
+        let data = match (row, size) {
+            (Some(1..), Some(size)) if row <= Some(stride) => data.get(..size),
+            _ => None,
+        };
+        // What follows the image is not needed on the device.
+        let data = data.ok_or(Error::ImageData)?;
+        let pixels = width.checked_mul(height).ok_or(Error::ImageTooLarge)?;
+        let length = pixels.checked_mul(3).ok_or(Error::ImageTooLarge)?;
+        // The kernel counts the bytes of both images with 32 bits.
+        Processor::count(length.max(data.len()))?;
+        let processor = Processor::shared()?;
+        let source = processor.upload(data)?;
+        let out = processor.buffer(length)?;
+        let [red, green, blue] = format.order();
+        let kernel = RasterKernels::convert(
+            &source,
+            Processor::count(stride)?,
+            Processor::count(format.samples())?,
+            UInt3::new(red, green, blue),
+            format.has_alpha(),
+            &out,
+        );
+        processor.run(
+            kernel,
+            [Processor::count(width)?, Processor::count(height)?],
+        )?;
+        Ok(Raster {
+            width,
+            height,
+            data: Mirrored::from_buffer(out)?,
+        })
+    }
+
+    /// An image of the cells of a table, `side` pixels wide each, with a
+    /// margin of `margin` pixels around them.
+    pub fn from_grid(
+        colors: &Grid<RGB>,
+        side: usize,
+        margin: usize,
+        background: RGB,
+    ) -> Result<Raster, Error> {
+        if side < 1 {
+            return Err(Error::ModuleSize);
+        }
+        let width = margin
+            .checked_mul(2)
+            .zip(colors.size().checked_mul(side))
+            .and_then(|(margins, cells)| margins.checked_add(cells))
+            .filter(|n| {
+                n.checked_mul(*n)
+                    .is_some_and(|pixels| pixels <= Self::MAX_PIXELS)
+            })
+            .ok_or(Error::ImageTooLarge)?;
+        if width < 1 {
+            return Err(Error::ImageData);
+        }
+        let processor = Processor::shared()?;
+        let mut table = colors.cells().as_flattened().to_vec();
+        table.extend(background);
+        let out = processor.buffer(width * width * 3)?;
+        let kernel = RasterKernels::paint(
+            &processor.upload(&table)?,
+            Processor::count(colors.size())?,
+            Processor::count(side)?,
+            Processor::count(margin)?,
+            &out,
+        );
+        processor.run(kernel, [Processor::count(width)?; 2])?;
+        Ok(Raster {
+            width,
+            height: width,
+            data: Mirrored::from_buffer(out)?,
         })
     }
 
@@ -40,6 +180,11 @@ impl Raster {
 
     pub fn data(&self) -> &[u8] {
         &self.data
+    }
+
+    /// The samples on the shared [`Processor`].
+    pub fn buffer(&self) -> Result<&Buffer<u8>, Error> {
+        self.data.buffer()
     }
 
     /// # Panics
@@ -59,13 +204,18 @@ impl Raster {
     }
 
     /// The luma of every pixel.
-    pub fn to_luma(&self) -> Luma {
-        let data = self
-            .data
-            .chunks_exact(3)
-            .map(|pixel| Self::luma([pixel[0], pixel[1], pixel[2]]))
-            .collect();
-        Luma::new(self.width, self.height, data)
+    pub fn to_luma(&self) -> Result<Luma, Error> {
+        let processor = Processor::shared()?;
+        let pixels = self.width * self.height;
+        Processor::count(self.data.len())?;
+        let out = processor.buffer(pixels)?;
+        let kernel = RasterKernels::luma(self.buffer()?, &out);
+        processor.run(
+            kernel,
+            Processor::count(pixels)?.div_ceil(RasterKernels::RUN),
+        )?;
+        let data = Mirrored::from_buffer(out)?;
+        Ok(Luma::from_mirrored(self.width, self.height, data))
     }
 
     pub fn to_png(&self) -> Result<Vec<u8>, Error> {
@@ -140,24 +290,14 @@ impl Raster {
         // The end of the image is read too, so that damage there is noticed.
         reader.finish().map_err(|_| Error::InvalidPNG)?;
         samples.truncate(info.buffer_size());
-        let blend = |value: u8, alpha: u8| {
-            let (value, alpha) = (u32::from(value), u32::from(alpha));
-            ((value * alpha + 255 * (255 - alpha) + 127) / 255) as u8
-        };
-        let data = match info.color_type {
-            png::ColorType::Rgb => samples,
-            png::ColorType::Grayscale => samples.iter().flat_map(|&v| [v; 3]).collect(),
-            png::ColorType::GrayscaleAlpha => samples
-                .chunks_exact(2)
-                .flat_map(|p| [blend(p[0], p[1]); 3])
-                .collect(),
-            png::ColorType::Rgba => samples
-                .chunks_exact(4)
-                .flat_map(|p| [0, 1, 2].map(|i| blend(p[i], p[3])))
-                .collect(),
+        let format = match info.color_type {
+            png::ColorType::Rgb => return Raster::new(width, height, samples),
+            png::ColorType::Grayscale => PixelFormat::Gray,
+            png::ColorType::GrayscaleAlpha => PixelFormat::GrayAlpha,
+            png::ColorType::Rgba => PixelFormat::RGBA,
             // EXPAND turns indexed pixels into RGB or RGBA.
             png::ColorType::Indexed => return Err(Error::InvalidPNG),
         };
-        Raster::new(width, height, data).map_err(|_| Error::InvalidPNG)
+        Raster::from_pixels(width, height, width * format.samples(), format, &samples)
     }
 }

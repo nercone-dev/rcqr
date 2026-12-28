@@ -1,4 +1,16 @@
+use mibri::Buffer;
+
 use crate::error::Error;
+use crate::helpers::Processor;
+use crate::kernels::ReedSolomonKernels;
+
+/// One try at correcting a block (see [`ReedSolomon::decode`]).
+#[derive(Clone, Copy, Debug)]
+pub struct RSAttempt<'a> {
+    pub block: &'a [u8],
+    pub erasures: &'a [usize],
+    pub reserve: usize,
+}
 
 /// Reed-Solomon codes over GF(256), correcting errors and erasures.
 ///
@@ -14,7 +26,8 @@ pub struct ReedSolomon {
 }
 
 impl ReedSolomon {
-    pub const ORDER: usize = 255;
+    /// The number of nonzero elements of the field.
+    pub const ORDER: usize = ReedSolomonKernels::ORDER as usize;
 
     /// # Panics
     ///
@@ -51,30 +64,9 @@ impl ReedSolomon {
         self.power(usize::from(self.log[usize::from(a)]) + usize::from(self.log[usize::from(b)]))
     }
 
-    /// # Panics
-    ///
-    /// If `b` is 0.
-    pub fn divide(&self, a: u8, b: u8) -> u8 {
-        assert!(b != 0, "division by zero in GF(256)");
-        if a == 0 {
-            return 0;
-        }
-        self.power(
-            usize::from(self.log[usize::from(a)]) + Self::ORDER
-                - usize::from(self.log[usize::from(b)]),
-        )
-    }
-
     /// 2 to the power of `exponent`.
     pub fn power(&self, exponent: usize) -> u8 {
         self.exp[exponent % Self::ORDER]
-    }
-
-    /// The value at `x` of a polynomial given with the highest power first.
-    pub fn evaluate<'a>(&self, polynomial: impl IntoIterator<Item = &'a u8>, x: u8) -> u8 {
-        polynomial
-            .into_iter()
-            .fold(0, |value, &c| self.multiply(value, x) ^ c)
     }
 
     pub fn product(&self, a: &[u8], b: &[u8]) -> Vec<u8> {
@@ -94,35 +86,70 @@ impl ReedSolomon {
         })
     }
 
-    /// The check symbols for `data`.
-    pub fn encode(&self, data: &[u8], checks: usize) -> Result<Vec<u8>, Error> {
-        if data
-            .len()
-            .checked_add(checks)
-            .is_none_or(|n| n > Self::ORDER)
-        {
-            return Err(Error::BlockLength);
-        }
-        let mut remainder = vec![0; checks];
-        if checks == 0 {
-            return Ok(remainder);
-        }
-        let generator = self.generator(checks);
-        for &symbol in data {
-            let factor = symbol ^ remainder[0];
-            remainder.rotate_left(1);
-            remainder[checks - 1] = 0;
-            for (r, &g) in remainder.iter_mut().zip(&generator[1..]) {
-                *r ^= self.multiply(g, factor);
-            }
-        }
-        Ok(remainder)
+    /// The room for the polynomials of a code, of those that kernels are compiled for.
+    fn room(checks: usize) -> u32 {
+        let fits = |room: &u32| checks < *room as usize;
+        let [small, large] = ReedSolomonKernels::ROOMS;
+        if fits(&small) { small } else { large }
     }
 
-    pub fn syndromes(&self, block: &[u8], checks: usize) -> Vec<u8> {
-        (0..checks)
-            .map(|i| self.evaluate(block, self.power(self.first_root + i)))
-            .collect()
+    /// The tables of the field on the device: the powers, twice after
+    /// another so that sums of two exponents fit, and the exponents.
+    fn tables(&self, processor: &Processor) -> Result<[Buffer<u8>; 2], Error> {
+        Ok([
+            processor.upload(&[self.exp, self.exp].concat())?,
+            processor.upload(&self.log)?,
+        ])
+    }
+
+    /// Blocks one after another, and where each begins, with the end of the last.
+    fn join<'a>(blocks: impl IntoIterator<Item = &'a [u8]>) -> Result<(Vec<u8>, Vec<u32>), Error> {
+        let mut symbols = Vec::new();
+        let mut starts = vec![0];
+        for block in blocks {
+            symbols.extend_from_slice(block);
+            starts.push(Processor::count(symbols.len())?);
+        }
+        // Memory of the device has at least one element.
+        if symbols.is_empty() {
+            symbols.push(0);
+        }
+        Ok((symbols, starts))
+    }
+
+    /// The check symbols for `data`.
+    pub fn encode(&self, data: &[u8], checks: usize) -> Result<Vec<u8>, Error> {
+        let mut blocks = self.encode_all(&[data], checks)?;
+        Ok(blocks.pop().unwrap_or_default())
+    }
+
+    /// The check symbols for each block of data.
+    pub fn encode_all(&self, blocks: &[&[u8]], checks: usize) -> Result<Vec<Vec<u8>>, Error> {
+        let fits = |block: &&[u8]| {
+            let size = block.len().checked_add(checks);
+            size.is_some_and(|n| n <= Self::ORDER)
+        };
+        if !blocks.iter().all(fits) {
+            return Err(Error::BlockLength);
+        }
+        if checks == 0 || blocks.is_empty() {
+            return Ok(vec![Vec::new(); blocks.len()]);
+        }
+        let processor = Processor::shared()?;
+        let [exp, log] = self.tables(processor)?;
+        let (symbols, starts) = Self::join(blocks.iter().copied())?;
+        let out = processor.buffer(blocks.len() * checks)?;
+        let kernel = ReedSolomonKernels::encode(
+            Self::room(checks),
+            &exp,
+            &log,
+            &processor.upload(&self.generator(checks)[1..])?,
+            &processor.upload(&symbols)?,
+            &processor.upload(&starts)?,
+            &out,
+        );
+        processor.run(kernel, Processor::count(blocks.len())?)?;
+        Ok(out.read()?.chunks(checks).map(<[u8]>::to_vec).collect())
     }
 
     /// Corrects `block` in place; its last `checks` symbols are check symbols.
@@ -139,101 +166,95 @@ impl ReedSolomon {
         erasures: &[usize],
         reserve: usize,
     ) -> Result<Vec<usize>, Error> {
-        let size = block.len();
-        if checks > size || size > Self::ORDER {
-            return Err(Error::BlockLength);
-        }
-        for (i, position) in erasures.iter().enumerate() {
-            if *position >= size || erasures[..i].contains(position) {
-                return Err(Error::ErasurePosition);
-            }
-        }
-        let syndromes = self.syndromes(block, checks);
-        if syndromes.iter().all(|&s| s == 0) {
-            return Ok(Vec::new());
-        }
-        let budget = checks
-            .checked_sub(reserve)
-            .and_then(|n| n.checked_sub(erasures.len()))
-            .ok_or(Error::TooManyErrors)?;
-
-        // From here on, polynomials have the lowest power first.
-        let locator = erasures.iter().fold(vec![1], |out, &i| {
-            self.product(&out, &[1, self.power(size - 1 - i)])
-        });
-        let locator = self.berlekamp_massey(&syndromes, locator, erasures.len());
-        let degree = locator.len() - 1;
-        if degree < erasures.len() || 2 * (degree - erasures.len()) > budget {
-            return Err(Error::TooManyErrors);
-        }
-
-        let mut evaluator = self.product(&syndromes, &locator);
-        evaluator.truncate(checks);
-        let derivative: Vec<u8> = locator[1..]
-            .iter()
-            .enumerate()
-            .map(|(i, &c)| if i % 2 == 0 { c } else { 0 })
+        let attempt = RSAttempt {
+            block,
+            erasures,
+            reserve,
+        };
+        let corrected = self.decode_all(&[attempt], checks)?.pop().flatten();
+        let corrected = corrected.ok_or(Error::TooManyErrors)?;
+        let changed = (0..block.len())
+            .filter(|&i| corrected[i] != block[i])
             .collect();
-        let mut out = block.to_vec();
-        let mut found = 0;
-        for (i, symbol) in out.iter_mut().enumerate() {
-            let position = size - 1 - i;
-            // size <= ORDER, so position < ORDER.
-            let inverse = self.power(Self::ORDER - position);
-            if self.evaluate(locator.iter().rev(), inverse) != 0 {
-                continue;
-            }
-            found += 1;
-            let slope = self.evaluate(derivative.iter().rev(), inverse);
-            if slope == 0 {
-                return Err(Error::TooManyErrors);
-            }
-            let value = self.divide(self.evaluate(evaluator.iter().rev(), inverse), slope);
-            // The factor is X^(1 - first_root), where X = 2^position.
-            let shift = position + (Self::ORDER - position) * (self.first_root % Self::ORDER);
-            *symbol ^= self.multiply(value, self.power(shift));
-        }
-        if found != degree || self.syndromes(&out, checks).iter().any(|&s| s != 0) {
-            return Err(Error::TooManyErrors);
-        }
-        let changed = (0..size).filter(|&i| out[i] != block[i]).collect();
-        block.copy_from_slice(&out);
+        block.copy_from_slice(&corrected);
         Ok(changed)
     }
 
-    /// The shortest locator polynomial (lowest power first) that extends
-    /// `locator`, the locator of `erasures` erasures, and generates `syndromes`.
-    pub fn berlekamp_massey(&self, syndromes: &[u8], locator: Vec<u8>, erasures: usize) -> Vec<u8> {
-        let mut previous = locator.clone();
-        let mut current = locator;
-        let mut length = erasures;
-        for n in erasures..syndromes.len() {
-            let discrepancy = current
-                .iter()
-                .take(n + 1)
-                .enumerate()
-                .fold(0, |sum, (i, &c)| sum ^ self.multiply(c, syndromes[n - i]));
-            previous.insert(0, 0);
-            if discrepancy == 0 {
-                continue;
+    /// The corrected block of each attempt, as [`Self::decode`] does it, or
+    /// `None` if it cannot be corrected that way.
+    ///
+    /// Attempts for the same block may share its memory, which makes them cheaper.
+    pub fn decode_all(
+        &self,
+        attempts: &[RSAttempt],
+        checks: usize,
+    ) -> Result<Vec<Option<Vec<u8>>>, Error> {
+        let mut blocks: Vec<&[u8]> = Vec::new();
+        let mut numbers = Vec::with_capacity(attempts.len());
+        let mut erasures = Vec::new();
+        let mut erased = vec![0];
+        let mut limits = Vec::with_capacity(attempts.len());
+        for attempt in attempts {
+            let size = attempt.block.len();
+            if checks > size || size > Self::ORDER {
+                return Err(Error::BlockLength);
             }
-            let mut updated = current.clone();
-            updated.resize(current.len().max(previous.len()), 0);
-            for (u, &p) in updated.iter_mut().zip(&previous) {
-                *u ^= self.multiply(discrepancy, p);
+            for (i, position) in attempt.erasures.iter().enumerate() {
+                if *position >= size || attempt.erasures[..i].contains(position) {
+                    return Err(Error::ErasurePosition);
+                }
+                // The position is below 255.
+                erasures.push(*position as u32);
             }
-            if 2 * length <= n + erasures {
-                length = n + 1 + erasures - length;
-                previous = current
-                    .iter()
-                    .map(|&c| self.divide(c, discrepancy))
-                    .collect();
+            erased.push(Processor::count(erasures.len())?);
+            // Without check symbols to spare, only blocks that are right pass: a
+            // locator without errors does not explain any.
+            limits.push(checks.saturating_sub(attempt.reserve) as u32);
+            let known = blocks
+                .last()
+                .is_some_and(|last| std::ptr::eq(*last, attempt.block));
+            if !known {
+                blocks.push(attempt.block);
             }
-            current = updated;
+            numbers.push(Processor::count(blocks.len() - 1)?);
         }
-        while current.len() > 1 && current.last() == Some(&0) {
-            current.pop();
+        let Some(width) = blocks.iter().map(|block| block.len()).max() else {
+            return Ok(Vec::new());
+        };
+        if checks == 0 {
+            return Ok(attempts.iter().map(|a| Some(a.block.to_vec())).collect());
         }
-        current
+        if erasures.is_empty() {
+            erasures.push(0);
+        }
+        let processor = Processor::shared()?;
+        let [exp, log] = self.tables(processor)?;
+        let (symbols, starts) = Self::join(blocks)?;
+        let out = processor.buffer(attempts.len() * width)?;
+        let successes = processor.buffer(attempts.len())?;
+        let kernel = ReedSolomonKernels::decode(
+            Self::room(checks),
+            &exp,
+            &log,
+            Processor::count(self.first_root % Self::ORDER)?,
+            Processor::count(checks)?,
+            Processor::count(width)?,
+            &processor.upload(&symbols)?,
+            &processor.upload(&starts)?,
+            &processor.upload(&numbers)?,
+            &processor.upload(&erasures)?,
+            &processor.upload(&erased)?,
+            &processor.upload(&limits)?,
+            &out,
+            &successes,
+        );
+        processor.run(kernel, Processor::count(attempts.len())?)?;
+        let (out, successes) = (out.read()?, successes.read()?);
+        let results = attempts.iter().zip(successes).zip(out.chunks(width));
+        Ok(results
+            .map(|((attempt, success), corrected)| {
+                (success == 1).then(|| corrected[..attempt.block.len()].to_vec())
+            })
+            .collect())
     }
 }

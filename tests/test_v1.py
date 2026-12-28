@@ -350,3 +350,12 @@ def test_images_that_show_no_symbol_are_refused_soon() -> None:
         RCQR1.read(Raster(width, 40, b"".join(b"\0\0\0" if dark else b"\xff\xff\xff" for row in rows for dark in row)))
     # It took minutes when the search grew with the distance.
     assert time.perf_counter() - start < 20
+
+def test_readings_tell_where_the_symbol_is() -> None:
+    symbol = RCQR1.from_text("https://nercone.dev/")
+    location = RCQR1.read(symbol.to_raster(8, 4)).location
+    assert location is not None
+    near, far = 32, 32 + 8 * symbol.code.size
+    for (x, y), (ex, ey) in zip(location.corners(), ((near, near), (far, near), (near, far), (far, far))):
+        assert math.hypot(x - ex, y - ey) < 1
+    assert RCQR1.read_colors(symbol.colors()).location is None

@@ -26,6 +26,8 @@ private = { ignore = true }
 multiple-versions = "warn"
 # A wildcard version requirement cannot be reproduced or audited.
 wildcards = "deny"
+# Members of the workspace that are not published depend on each other by path alone.
+allow-wildcard-paths = true
 
 [sources]
 # Only crates.io: a git or third-party registry dependency would bypass the
