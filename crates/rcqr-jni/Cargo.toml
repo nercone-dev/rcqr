@@ -1,0 +1,21 @@
+[package]
+name = "rcqr-jni"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.98"
+license = "MIT"
+description = "RCQR for Kotlin and Java on Android"
+publish = false
+
+[lints]
+workspace = true
+
+[lib]
+name = "rcqr_jni"
+crate-type = ["cdylib"]
+
+[dependencies]
+jni = "0.22.5"
+# Only the processor: phones and tablets read a frame faster there than a GPU
+# answers (.docs/design.md).
+rcqr = { path = "../..", default-features = false }

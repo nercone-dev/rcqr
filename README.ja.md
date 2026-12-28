@@ -37,7 +37,7 @@ with open("photo.png", "rb") as file:
 ```
 
 ## 実装
-Python(`rcqr` パッケージ)とRust(`rcqr` クレート)の2つの実装が `src` にあり、どちらも同じライブラリインターフェースとコマンドラインツールを備えています。詳しくは[docs/implementations.md](docs/implementations.md)(英語)を参照してください。Rust実装の計算には[Mibri](https://github.com/nercone-dev/mibri)を使っています。
+Python(`rcqr` パッケージ)とRust(`rcqr` クレート)の2つの実装が `src` にあり、どちらも同じライブラリインターフェースとコマンドラインツールを備えています。詳しくは[docs/implementations.md](docs/implementations.md)(英語)を参照してください。Rust実装の計算には[Mibri](https://github.com/nercone-dev/mibri)を使っており、C言語からも利用できます。
 
 ## ライセンス
 このリポジトリのソースコードとライブラリは、MITライセンスのもとで自由に利用できます。

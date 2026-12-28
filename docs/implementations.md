@@ -9,6 +9,8 @@ RCQR has two implementations, Python and Rust. Both follow the specification ([s
 
 Python needs no package besides its standard library. Rust uses `mibri` (parallel computation), `clap` (command line), `png` (images) and `encoding_rs` (Shift JIS), and needs Rust 1.98 or later.
 
+The Rust implementation can also be used from C ([below](#c)).
+
 ## Versions
 
 Each version of the specification is a file `spec/v<N>.md` and has its own types in both libraries: `RCQR1` and `RCQR1Palette` implement `spec/v1.md`. Version 1 is the only version so far.
@@ -136,6 +138,17 @@ opt-level = 2
 - The colors are measured once for the whole symbol. If the color of the light changes strongly across it, the layers may not be usable, and the front alone is read.
 - `Raster.from_png` refuses images of more than 2^26 pixels before decompressing them. The limit can be changed (`max_pixels`, `from_png_within`).
 - The time grows with the number of pixels, and with the number of patterns that look like a symbol but cannot be read. Python takes up to about a second per megapixel for an ordinary image, but about ten seconds for a large, badly damaged symbol, and up to a minute for the worst images made to be slow that were found, files of a few KB. Rust took 0.1 seconds and up to a second for these. Scale large images down first; 4 pixels per module are enough. Applications that read untrusted images should lower the limit on pixels and set a time limit.
+
+## C
+
+`crates/rcqr-ffi` is a C interface to the Rust implementation, for programs in C and languages that can call it. [`include/rcqr.h`](../crates/rcqr-ffi/include/rcqr.h) describes every function, and [`tests/ffi.c`](../crates/rcqr-ffi/tests/ffi.c) uses each of them.
+
+```
+cargo build --release -p rcqr-ffi
+cc -Icrates/rcqr-ffi/include program.c target/release/librcqr_ffi.a -lm -lpthread -ldl
+```
+
+On Apple's systems, `-framework Accelerate` takes the place of the last three.
 
 ## Changes in the Rust library since 0.2
 

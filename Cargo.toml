@@ -1,5 +1,6 @@
 [workspace]
-members = ["."]
+members = [".", "crates/rcqr-ffi", "crates/rcqr-jni"]
+default-members = ["."]
 
 [workspace.lints.clippy]
 # Acronyms are written in capitals.
