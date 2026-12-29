@@ -365,6 +365,22 @@ def test_small_symbols_are_found_in_large_images() -> None:
     corner = reading.location.corners()[0]
     assert math.hypot(corner[0] - x - 8, corner[1] - y - 8) < 1
 
+def test_what_looks_like_finder_patterns_hides_no_symbol() -> None:
+    # Enough of them are seen in the rows that are searched first, and none of the symbol's.
+    symbol = RCQR1.from_text("https://nercone.dev/").to_raster(2, 4)
+    width, height = 901, 2101
+    rows = [bytearray(symbol.data[:3] * width) for _ in range(height)]
+    for i in range(symbol.height):
+        start = i * symbol.width * 3
+        rows[1777 + i][2103:2103 + symbol.width * 3] = symbol.data[start:start + symbol.width * 3]
+    for x, y in ((40, 60), (600, 330), (90, 1200)):
+        for r in range(70):
+            for c in range(70):
+                if max(abs(r // 10 - 3), abs(c // 10 - 3)) != 2:
+                    rows[y + r][(x + c) * 3:(x + c) * 3 + 3] = b"\xff\xff\xff"
+    reading = RCQR1.read(Raster(width, height, b"".join(rows)))
+    assert reading.text == "https://nercone.dev/" and reading.layered
+
 def test_readings_tell_where_the_symbol_is() -> None:
     symbol = RCQR1.from_text("https://nercone.dev/")
     location = RCQR1.read(symbol.to_raster(8, 4)).location

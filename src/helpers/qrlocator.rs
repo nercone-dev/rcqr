@@ -181,6 +181,11 @@ impl QRFinder {
     fn distance(&self, other: &QRFinder) -> f64 {
         (other.x - self.x).hypot(other.y - self.y)
     }
+
+    /// Whether the other is at about the same place, so that both are the same finder pattern.
+    fn is_near(&self, other: &QRFinder) -> bool {
+        (self.x - other.x).abs().max((self.y - other.y).abs()) < 2.0 * self.module
+    }
 }
 
 /// Two finder patterns that may belong to one symbol.
@@ -258,6 +263,20 @@ pub struct QRLocator {
     /// For each tile, the luma from which (inverted) or up to which a pixel is dark.
     limits: Mirrored<i32>,
     finders: Vec<QRFinder>,
+    /// Whether finder patterns were only searched for in some rows.
+    left_out: bool,
+    /// The candidates that were found in these. Symbols of them alone are not looked for again.
+    tried: Vec<QRFinder>,
+}
+
+/// A step on the way through the possible places of QR codes.
+enum QRStep {
+    /// Symbols with three finder patterns, by the threshold and whether dark modules are lighter.
+    Whole(f64, bool),
+    /// Symbols of the steps before of which one finder pattern is covered.
+    Covered,
+    /// As the first one, for finder patterns in rows that were left out there.
+    Others(usize),
 }
 
 impl QRLocator {
@@ -322,17 +341,34 @@ impl QRLocator {
             columns,
             limits: Self::tile_limits(search, columns, inverted, threshold)?,
             finders: Vec::new(),
+            left_out: false,
+            tried: Vec::new(),
             luma,
         };
-        locator.finders = locator.search(search)?;
+        locator.search(search)?;
         Ok(locator)
+    }
+
+    /// The same with the finder patterns in every row. Only symbols with one
+    /// that was not found before are looked for.
+    fn with_every_row(mut self, search: &QRSearch) -> Result<QRLocator, Error> {
+        let found = Self::merge(&self.scan(search, 1, false)?);
+        self.left_out = false;
+        self.tried = std::mem::replace(&mut self.finders, Self::likeliest(found));
+        Ok(self)
+    }
+
+    /// Whether a finder pattern was not found before.
+    fn is_new(&self, finder: &QRFinder) -> bool {
+        !self.tried.iter().any(|old| old.is_near(finder))
     }
 
     /// Yields the possible places of QR codes, the likelier ones first.
     ///
     /// Symbols with three finder patterns come first, then those of which
-    /// one is covered. A place that is about the same as an earlier one is
-    /// left out. An error, which only a failure of the device can be, is the last.
+    /// one is covered. In a large image, all of this is done once more with the
+    /// rows that were left out. A place that is about the same as an earlier one
+    /// is left out. An error, which only a failure of the device can be, is the last.
     pub fn locate(
         raster: &Raster,
     ) -> Result<impl Iterator<Item = Result<QRLocation, Error>> + use<>, Error> {
@@ -341,31 +377,46 @@ impl QRLocator {
         let luma_side = luma.width().min(luma.height());
         let kinds = Self::THRESHOLDS
             .into_iter()
-            .flat_map(|threshold| [(threshold, false), (threshold, true)])
+            .flat_map(|threshold| [(threshold, false), (threshold, true)]);
+        let steps = kinds
+            .map(|(threshold, inverted)| QRStep::Whole(threshold, inverted))
+            .chain([QRStep::Covered])
+            .chain((0..2 * Self::THRESHOLDS.len()).map(QRStep::Others))
+            .chain([QRStep::Covered])
             // An image with less than one pixel per module shows none.
             .filter(move |_| luma_side as f64 >= Self::MIN_MODULE * QRCode::MIN_SIZE as f64);
-        let mut locators = Vec::new();
+        // Those with which covered symbols are still to be looked for, and those that left out rows.
+        let mut locators: Vec<QRLocator> = Vec::new();
+        let mut hasty: Vec<QRLocator> = Vec::new();
         let mut known: Vec<QRLocation> = Vec::new();
-        let places = kinds.map(Some).chain([None]).flat_map(
-            move |kind| -> Box<dyn Iterator<Item = Result<QRLocation, Error>>> {
-                match kind {
-                    Some((threshold, inverted)) => {
-                        match Self::with_search(luma.clone(), inverted, threshold, &search) {
-                            Ok(locator) => {
-                                if locator.finders.len() >= 2 {
-                                    locators.push(locator.clone());
-                                }
-                                Box::new(locator.into_locations())
-                            }
-                            Err(e) => Box::new(std::iter::once(Err(e))),
-                        }
+        let places = steps.flat_map(
+            move |step| -> Box<dyn Iterator<Item = Result<QRLocation, Error>>> {
+                let locator = match step {
+                    QRStep::Whole(threshold, inverted) => {
+                        Self::with_search(luma.clone(), inverted, threshold, &search)
                     }
-                    None => Box::new(
-                        std::mem::take(&mut locators)
-                            .into_iter()
-                            .flat_map(Self::into_partial_locations),
-                    ),
+                    QRStep::Covered => {
+                        let locators = std::mem::take(&mut locators);
+                        return Box::new(
+                            locators.into_iter().flat_map(Self::into_partial_locations),
+                        );
+                    }
+                    QRStep::Others(number) => match hasty.get(number) {
+                        Some(locator) => locator.clone().with_every_row(&search),
+                        None => return Box::new(std::iter::empty()),
+                    },
+                };
+                let locator = match locator {
+                    Ok(locator) => locator,
+                    Err(e) => return Box::new(std::iter::once(Err(e))),
+                };
+                if locator.finders.len() >= 2 {
+                    locators.push(locator.clone());
                 }
+                if locator.left_out {
+                    hasty.push(locator.clone());
+                }
+                Box::new(locator.into_locations())
             },
         );
         let places = places.filter(move |location| {
@@ -443,19 +494,27 @@ impl QRLocator {
         &self.finders
     }
 
-    fn search(&self, search: &QRSearch) -> Result<Vec<QRFinder>, Error> {
+    fn search(&mut self, search: &QRSearch) -> Result<(), Error> {
         let step = (self.luma.height() / Self::SCAN_LINES).max(1);
         let mut crossed = self.scan(search, step, false)?;
         let mut found = Self::merge(&crossed);
+        self.left_out = step > 1;
         if found.len() < 3 && step > 1 {
             crossed.extend(self.scan(search, step, true)?);
             // Stable: those of a row stay in their order.
             crossed.sort_by_key(|&(row, _)| row);
             found = Self::merge(&crossed);
+            self.left_out = false;
         }
+        self.finders = Self::likeliest(found);
+        Ok(())
+    }
+
+    /// The candidates crossed most often, these first.
+    fn likeliest(mut found: Vec<QRFinder>) -> Vec<QRFinder> {
         found.sort_by_key(|finder| std::cmp::Reverse(finder.hits));
         found.truncate(Self::MAX_FINDERS);
-        Ok(found)
+        found
     }
 
     /// What looks like a finder pattern along rows `step` pixels apart, or
@@ -646,10 +705,11 @@ impl QRLocator {
         let cell = |value: f64| (value.floor() as i64).div_euclid(Self::CELL);
         for (_, new) in crossed {
             let near = cells.get(&(cell(new.x), cell(new.y)));
-            let same = near.into_iter().flatten().copied().find(|&i| {
-                let old = &found[i];
-                (old.x - new.x).abs().max((old.y - new.y).abs()) < 2.0 * old.module
-            });
+            let same = near
+                .into_iter()
+                .flatten()
+                .copied()
+                .find(|&i| found[i].is_near(new));
             let Some(same) = same else {
                 let reach = 2.0 * new.module;
                 for column in cell(new.x - reach)..=cell(new.x + reach) {
@@ -677,11 +737,12 @@ impl QRLocator {
     /// Yields the possible places of QR codes of this polarity with three
     /// finder patterns, the likelier ones first.
     pub fn into_locations(self) -> impl Iterator<Item = Result<QRLocation, Error>> {
+        let new: Vec<bool> = self.finders.iter().map(|f| self.is_new(f)).collect();
         let mut triples = Vec::new();
         for (i, &corner) in self.finders.iter().enumerate() {
             for (j, &a) in self.finders.iter().enumerate() {
                 for (k, &b) in self.finders.iter().enumerate().skip(j + 1) {
-                    if i == j || i == k {
+                    if i == j || i == k || ![i, j, k].into_iter().any(|i| new[i]) {
                         continue;
                     }
                     if let Some(score) = Self::triple_score(&corner, &a, &b) {
@@ -729,6 +790,9 @@ impl QRLocator {
         let mut axes = Vec::new();
         for (i, a) in self.finders.iter().enumerate() {
             for b in &self.finders[..i] {
+                if !self.is_new(a) && !self.is_new(b) {
+                    continue;
+                }
                 if let Some(pair) = QRPair::new(self, *a, *b) {
                     axes.extend(pair.axes());
                     pairs.push(pair);

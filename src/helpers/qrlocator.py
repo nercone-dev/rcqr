@@ -60,6 +60,10 @@ class QRFinder:
     def distance(self, other: QRFinder) -> float:
         return math.hypot(other.x - self.x, other.y - self.y)
 
+    def is_near(self, other: QRFinder) -> bool:
+        """Whether the other is at about the same place, so that both are the same finder pattern."""
+        return max(abs(self.x - other.x), abs(self.y - other.y)) < 2 * self.module
+
 class QRLocator:
     """Finds QR codes in an image, in both polarities and any orientation.
 
@@ -115,14 +119,20 @@ class QRLocator:
         # For each pixel, 1 if it is dark and 0 otherwise.
         self.pixels: bytes = self.dark_pixels()
         # The finder pattern candidates, those crossed most often first.
-        self.finders: List[QRFinder] = self.search()
+        self.finders: List[QRFinder] = []
+        # Whether they were only searched for in some rows.
+        self.left_out: bool = False
+        # The candidates that were found in these. Symbols of them alone are not looked for again.
+        self.tried: List[QRFinder] = []
+        self.search()
 
     @classmethod
     def locate(cls, raster: Raster) -> Iterator[QRLocation]:
         """Yields the possible places of QR codes, the likelier ones first.
 
         Symbols with three finder patterns come first, then those of which
-        one is covered. A place that is about the same as an earlier one is left out.
+        one is covered. In a large image, all of this is done once more with
+        the rows that were left out. A place that is about the same as an earlier one is left out.
         """
         known: List[QRLocation] = []
         for location in cls.candidates(raster):
@@ -145,6 +155,13 @@ class QRLocator:
                 if len(locator.finders) >= 2:
                     locators.append(locator)
         for locator in locators:
+            yield from locator.partial_locations()
+        # Three finder patterns or more were seen in some rows, but no symbol that can be read.
+        hasty = [locator for locator in locators if locator.left_out]
+        for locator in hasty:
+            locator.search_every_row()
+            yield from locator.locations()
+        for locator in hasty:
             yield from locator.partial_locations()
 
     def tile_limits(self) -> List[int]:
@@ -297,18 +314,36 @@ class QRLocator:
             return None
         return (c + f) / 2, module
 
-    def search(self) -> List[QRFinder]:
+    def search(self) -> None:
         height = self.luma.height
         step = max(1, height // self.SCAN_LINES)
         rows = range(step // 2, height, step)
         crossed = self.scan(rows)
         found = self.merge(crossed)
+        self.left_out = step > 1
         if len(found) < 3 and step > 1:
             crossed += self.scan(y for y in range(height) if y not in rows)
             # Stable: those of a row stay in their order.
             crossed.sort(key=lambda place: place[0])
             found = self.merge(crossed)
-        return sorted(found, key=lambda finder: -finder.hits)[:self.MAX_FINDERS]
+            self.left_out = False
+        self.finders = self.likeliest(found)
+
+    def search_every_row(self) -> None:
+        """Searches for the finder patterns in every row. Only symbols with
+        one that was not found before are looked for from then on."""
+        self.tried = self.finders
+        self.finders = self.likeliest(self.merge(self.scan(range(self.luma.height))))
+        self.left_out = False
+
+    def is_new(self, finder: QRFinder) -> bool:
+        """Whether a finder pattern was not found before."""
+        return not any(old.is_near(finder) for old in self.tried)
+
+    @classmethod
+    def likeliest(cls, found: Sequence[QRFinder]) -> List[QRFinder]:
+        """The candidates crossed most often, these first."""
+        return sorted(found, key=lambda finder: -finder.hits)[:cls.MAX_FINDERS]
 
     def scan(self, rows: Iterable[int]) -> List[Tuple[int, QRFinder]]:
         """What looks like a finder pattern along these rows, and along the
@@ -356,7 +391,7 @@ class QRLocator:
         cells: Dict[Tuple[int, int], List[QRFinder]] = {}
         for _, new in crossed:
             for old in cells.get((math.floor(new.x) // cls.CELL, math.floor(new.y) // cls.CELL), ()):
-                if max(abs(old.x - new.x), abs(old.y - new.y)) < 2 * old.module:
+                if old.is_near(new):
                     total = old.hits + 1
                     old.x = (old.x * old.hits + new.x) / total
                     old.y = (old.y * old.hits + new.y) / total
@@ -382,9 +417,9 @@ class QRLocator:
         for i, corner in enumerate(finders):
             for j, a in enumerate(finders):
                 for k in range(j + 1, len(finders)):
-                    if i in (j, k):
-                        continue
                     b = finders[k]
+                    if i in (j, k) or not any(map(self.is_new, (corner, a, b))):
+                        continue
                     score = self.triple_score(corner, a, b)
                     if score is not None:
                         triples.append((score, corner, a, b))
@@ -402,7 +437,8 @@ class QRLocator:
         triples = []
         for i, a in enumerate(self.finders):
             for b in self.finders[:i]:
-                triples.extend(self.complete(a, b))
+                if self.is_new(a) or self.is_new(b):
+                    triples.extend(self.complete(a, b))
         # Stable: of equal scores, the finder patterns crossed more often come first.
         triples.sort(key=lambda triple: -triple[0])
         for _, *triple in triples[:self.MAX_PAIRS]:

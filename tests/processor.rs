@@ -84,6 +84,36 @@ fn symbols_of_any_size_are_found_in_large_images() {
     }
 }
 
+/// Three of them are enough to search only some rows, in which those of a small symbol can be missed.
+#[test]
+fn what_looks_like_finder_patterns_hides_no_symbol() {
+    share();
+    let text = "https://nercone.dev/";
+    for palette in [RCQR1Palette::DARK, RCQR1Palette::LIGHT] {
+        let options = RCQR1Options {
+            palette,
+            ..RCQR1Options::default()
+        };
+        let symbol = RCQR1::from_text_with(text, &options).unwrap();
+        let small = symbol.to_raster(2, 4).unwrap();
+        for place in [[700, 3001], [31, 2222], [1100, 1503]] {
+            let side = [1200, 4000];
+            let mut data = placed(&small, side, place).data().to_vec();
+            for (x, y) in [(40, 60), (900, 330), (90, 1200)] {
+                for (r, c) in (0..70).flat_map(|r| (0..70).map(move |c| (r, c))) {
+                    if (r / 10usize).abs_diff(3).max((c / 10usize).abs_diff(3)) != 2 {
+                        let first = ((y + r) * side[0] + x + c) * 3;
+                        data[first..first + 3].copy_from_slice(&palette.front());
+                    }
+                }
+            }
+            let reading = RCQR1::read(&Raster::new(side[0], side[1], data).unwrap()).unwrap();
+            assert_eq!(reading.text().unwrap(), text, "{place:?}");
+            assert!(reading.layered());
+        }
+    }
+}
+
 /// The luma of Rec. 601 of pixels over white, whatever their format, and wherever they are in
 /// images that are too large to be computed at once.
 #[test]
