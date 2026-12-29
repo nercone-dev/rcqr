@@ -6,9 +6,9 @@ use jni::Env;
 use jni::objects::JObject;
 use jni::sys::{JNIEnv, jobject};
 use rcqr::Raster;
-use rcqr::helpers::PixelFormat;
 
 use crate::error::BridgeError;
+use crate::input::Input;
 
 /// `AndroidBitmapInfo` of `android/bitmap.h`.
 #[derive(Default)]
@@ -82,8 +82,7 @@ impl<'a, 'local> LockedBitmap<'a, 'local> {
         let length = stride.checked_mul(height).ok_or(BridgeError::Argument)?;
         // SAFETY: the bitmap has so many rows of so many bytes, and is locked.
         let data = unsafe { slice::from_raw_parts(self.pixels, length) };
-        let format = PixelFormat::RGBX;
-        Ok(Raster::from_pixels(width, height, stride, format, data)?)
+        Input::raster(width, height, stride, data)
     }
 }
 

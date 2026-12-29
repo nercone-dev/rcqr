@@ -1,7 +1,8 @@
 use jni::Env;
 use jni::objects::JByteArray;
 use jni::sys::jint;
-use rcqr::{Error, QRErrorCorrection, RCQR, RCQR1Options, RCQRPalette};
+use rcqr::helpers::PixelFormat;
+use rcqr::{Error, QRErrorCorrection, RCQR, RCQR1Options, RCQRPalette, Raster};
 
 use crate::error::BridgeError;
 
@@ -9,6 +10,22 @@ use crate::error::BridgeError;
 pub struct Input;
 
 impl Input {
+    /// An image of RGBA pixels, whose opacity is not looked at.
+    pub fn raster(
+        width: usize,
+        height: usize,
+        stride: usize,
+        data: &[u8],
+    ) -> Result<Raster, BridgeError> {
+        // Before anything is copied.
+        let pixels = width.checked_mul(height);
+        if pixels.is_none_or(|pixels| pixels > Raster::MAX_PIXELS) {
+            return Err(Error::ImageTooLarge.into());
+        }
+        let format = PixelFormat::RGBX;
+        Ok(Raster::from_pixels(width, height, stride, format, data)?)
+    }
+
     pub fn palette(env: &mut Env, colors: &JByteArray) -> Result<RCQRPalette, BridgeError> {
         let colors = env.convert_byte_array(colors)?;
         let (&[front, background, a, b, c], []) = colors.as_chunks::<3>() else {

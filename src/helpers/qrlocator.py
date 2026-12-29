@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import re
 from functools import lru_cache
-from typing import Callable, ClassVar, Dict, Iterator, List, Optional, Pattern, Sequence, Tuple
+from typing import Callable, ClassVar, Dict, Iterable, Iterator, List, Optional, Pattern, Sequence, Tuple
 
 from .homography import Homography, Point
 from .luma import Luma
@@ -298,18 +298,24 @@ class QRLocator:
         return (c + f) / 2, module
 
     def search(self) -> List[QRFinder]:
-        step = max(1, self.luma.height // self.SCAN_LINES)
-        found = self.scan(step)
+        height = self.luma.height
+        step = max(1, height // self.SCAN_LINES)
+        rows = range(step // 2, height, step)
+        crossed = self.scan(rows)
+        found = self.merge(crossed)
         if len(found) < 3 and step > 1:
-            found = self.scan(1)
+            crossed += self.scan(y for y in range(height) if y not in rows)
+            # Stable: those of a row stay in their order.
+            crossed.sort(key=lambda place: place[0])
+            found = self.merge(crossed)
         return sorted(found, key=lambda finder: -finder.hits)[:self.MAX_FINDERS]
 
-    def scan(self, step: int) -> List[QRFinder]:
-        """The candidates crossed by at least MIN_HITS of the lines step pixels apart."""
-        found: List[QRFinder] = []
-        cells: Dict[Tuple[int, int], List[QRFinder]] = {}
+    def scan(self, rows: Iterable[int]) -> List[Tuple[int, QRFinder]]:
+        """What looks like a finder pattern along these rows, and along the
+        column and the row through its center. The rows come with them."""
+        found: List[Tuple[int, QRFinder]] = []
         width = self.luma.width
-        for y in range(step // 2, self.luma.height, step):
+        for y in rows:
             row = self.pixels[y * width:(y + 1) * width]
             starts = [run.start() for run in self.RUNS.finditer(row)]
             starts.append(width)
@@ -331,8 +337,8 @@ class QRLocator:
                 horizontal = self.cross(x, math.floor(vertical[0]), 1, 0, longest)
                 if horizontal is None:
                     continue
-                self.merge(found, cells, QRFinder(horizontal[0], vertical[0], (horizontal[1] + vertical[1]) / 2))
-        return [finder for finder in found if finder.hits >= self.MIN_HITS]
+                found.append((y, QRFinder(horizontal[0], vertical[0], (horizontal[1] + vertical[1]) / 2)))
+        return found
 
     def edge(self, x: int, y: int) -> float:
         """The place of the edge between pixel x of a row and the one before it."""
@@ -343,25 +349,28 @@ class QRLocator:
         return x - 0.5 + self.crossing(limit, self.luma.data[i - 1], self.luma.data[i])
 
     @classmethod
-    def merge(cls, found: List[QRFinder], cells: Dict[Tuple[int, int], List[QRFinder]], new: QRFinder) -> None:
-        """Adds new to the candidate at its place, or to found if there is none.
-
-        cells holds the candidates that reach into each cell of the image, so
-        that only those nearby are compared.
-        """
-        for old in cells.get((math.floor(new.x) // cls.CELL, math.floor(new.y) // cls.CELL), ()):
-            if max(abs(old.x - new.x), abs(old.y - new.y)) < 2 * old.module:
-                total = old.hits + 1
-                old.x = (old.x * old.hits + new.x) / total
-                old.y = (old.y * old.hits + new.y) / total
-                old.module = (old.module * old.hits + new.module) / total
-                old.hits = total
-                return
-        found.append(new)
-        reach = 2 * new.module
-        for column in range(math.floor(new.x - reach) // cls.CELL, math.floor(new.x + reach) // cls.CELL + 1):
-            for row in range(math.floor(new.y - reach) // cls.CELL, math.floor(new.y + reach) // cls.CELL + 1):
-                cells.setdefault((column, row), []).append(new)
+    def merge(cls, crossed: Sequence[Tuple[int, QRFinder]]) -> List[QRFinder]:
+        """The candidates that these are, crossed at least MIN_HITS times."""
+        found: List[QRFinder] = []
+        # The candidates that reach into each cell of the image, so that only those nearby are compared.
+        cells: Dict[Tuple[int, int], List[QRFinder]] = {}
+        for _, new in crossed:
+            for old in cells.get((math.floor(new.x) // cls.CELL, math.floor(new.y) // cls.CELL), ()):
+                if max(abs(old.x - new.x), abs(old.y - new.y)) < 2 * old.module:
+                    total = old.hits + 1
+                    old.x = (old.x * old.hits + new.x) / total
+                    old.y = (old.y * old.hits + new.y) / total
+                    old.module = (old.module * old.hits + new.module) / total
+                    old.hits = total
+                    break
+            else:
+                finder = QRFinder(new.x, new.y, new.module)
+                found.append(finder)
+                reach = 2 * new.module
+                for column in range(math.floor(new.x - reach) // cls.CELL, math.floor(new.x + reach) // cls.CELL + 1):
+                    for row in range(math.floor(new.y - reach) // cls.CELL, math.floor(new.y + reach) // cls.CELL + 1):
+                        cells.setdefault((column, row), []).append(finder)
+        return [finder for finder in found if finder.hits >= cls.MIN_HITS]
 
     # Symbols
 
@@ -406,15 +415,20 @@ class QRLocator:
         other two in any order. They are followed by the same ones moved to
         where they fit best."""
         turn = (a.x - corner.x) * (b.y - corner.y) - (a.y - corner.y) * (b.x - corner.x)
-        fits = self.fit(corner, a, b) if turn > 0 else self.fit(corner, b, a)
-        for refined in (False, True):
-            for location in fits:
-                if refined:
-                    # Only computed if the places as they are cannot be read.
-                    location = self.refine(location)
-                yield location
-                # The patterns are the same in a mirrored symbol, whose rows are the columns seen.
-                yield QRLocation(location.size, location.transform.transposed(), location.inverted)
+        fits: List[QRLocation] = []
+        for location in self.fit(corner, a, b) if turn > 0 else self.fit(corner, b, a):
+            fits.append(location)
+            yield from self.both_ways(location)
+        # Only computed if the places as they are cannot be read.
+        for location in fits:
+            yield from self.both_ways(self.refine(location))
+
+    @staticmethod
+    def both_ways(location: QRLocation) -> Iterator[QRLocation]:
+        """Yields location, and the same for a mirrored symbol, whose rows are
+        the columns seen: the patterns are the same there."""
+        yield location
+        yield QRLocation(location.size, location.transform.transposed(), location.inverted)
 
     def complete(self, a: QRFinder, b: QRFinder) -> List[Tuple[int, QRFinder, QRFinder, QRFinder]]:
         """The triples (the corner first) that two finder patterns can belong
@@ -560,8 +574,8 @@ class QRLocator:
                 matches += self.resemblance(finder, (ux * x, uy * x), (vx * y, vy * y))
         return matches >= count * self.FINDER_MATCHES
 
-    def fit(self, corner: QRFinder, right: QRFinder, bottom: QRFinder) -> List[QRLocation]:
-        """The symbols with these finder patterns, by how well their timing patterns match."""
+    def fit(self, corner: QRFinder, right: QRFinder, bottom: QRFinder) -> Iterator[QRLocation]:
+        """Yields the symbols with these finder patterns, by how well their timing patterns match."""
         estimate = 0.0
         for other in (right, bottom):
             module = (self.span(corner, other) + self.span(other, corner)) / 2
@@ -569,7 +583,7 @@ class QRLocator:
         # Checked before the fourth corner is searched for, which takes far longer.
         if estimate + 7 > self.MAX_ESTIMATE or not (self.alternates(corner, right, bottom, estimate + 7) and self.alternates(corner, bottom, right, estimate + 7)
                 and self.genuine(corner, right, bottom)):
-            return []
+            return
         nearest = math.floor((estimate + 7 - 17) / 4 + 0.5)
         fits = []
         # The error of the estimate grows with the size.
@@ -582,11 +596,17 @@ class QRLocator:
             if transform is None:
                 continue
             score = self.timing_score(size, transform)
-            if score >= 0.7:
-                fits.append((score, QRLocation(size, transform, self.inverted)))
+            location = QRLocation(size, transform, self.inverted)
+            if score == 1:
+                # This one comes first, whatever the others are, so these are only looked at if
+                # it cannot be read: the search for the fourth corner takes long.
+                yield location
+            elif score >= 0.7:
+                fits.append((score, location))
         # Stable: of equal scores, the size nearest the estimate comes first.
         fits.sort(key=lambda fit: -fit[0])
-        return [location for _, location in fits]
+        for _, location in fits:
+            yield location
 
     def transform(self, size: int, corner: QRFinder, right: QRFinder, bottom: QRFinder) -> Optional[Homography]:
         """The map from modules to pixels, using the alignment pattern in
@@ -732,7 +752,7 @@ class QRLocator:
         where the modules of the fourth quarter are most uniform."""
         module = math.hypot(target[1][0] - target[0][0], target[1][1] - target[0][1]) / (size - 7)
         best = Homography.from_points(source, target)
-        score = self.uniformity(best, size)
+        score = self.uniformity(best, size, 0)
         place = target[3]
         step = module / 2
         for reach in (min(max(4, size // 5), 8), 1, 1, 1):
@@ -742,7 +762,7 @@ class QRLocator:
                     moved = (center[0] + j * step, center[1] + i * step)
                     try:
                         candidate = Homography.from_points(source, target[:3] + [moved])
-                        value = self.uniformity(candidate, size)
+                        value = self.uniformity(candidate, size, score + 1)
                     except ValueError:
                         continue
                     if value > score:
@@ -750,16 +770,20 @@ class QRLocator:
             step /= 2
         return best
 
-    def uniformity(self, transform: Homography, size: int) -> int:
-        """How many points of the modules in the fourth quarter are as dark as the center of their module."""
+    def uniformity(self, transform: Homography, size: int, least: int) -> int:
+        """How many points of the modules in the fourth quarter are as dark as
+        the center of their module; less than least, but not exact, if fewer than that are."""
         dark = self.darkness(transform)
-        score = 0
-        step = max(1, size // 16)
-        for row in range(size // 2, size, step):
-            for column in range(size // 2, size, step):
+        places = range(size // 2, size, max(1, size // 16))
+        score = 4 * len(places) ** 2
+        # From the last module on: maps differ the most there.
+        for row in reversed(places):
+            for column in reversed(places):
                 center = dark(column + 0.5, row + 0.5)
                 for dx, dy in ((0.15, 0.15), (0.85, 0.15), (0.15, 0.85), (0.85, 0.85)):
-                    score += dark(column + dx, row + dy) == center
+                    score -= dark(column + dx, row + dy) != center
+                if score < least:
+                    return score
         return score
 
     def timing_score(self, size: int, transform: Homography) -> float:
@@ -790,10 +814,10 @@ class QRLocator:
                         w = g * x + h * y + i
                         if not abs(w) >= infinity:
                             raise ValueError("the point maps to infinity")
-                        u, v = int((a * x + b * y + c) / w), int((d * x + e * y + f) / w)
+                        u, v = (a * x + b * y + c) / w, (d * x + e * y + f) / w
                         # Points outside the image take the color at its border.
-                        u = 0 if u < 0 else right if u > right else u
-                        v = 0 if v < 0 else bottom if v > bottom else v
+                        u = 0 if u < 0 else right if u > right else int(u)
+                        v = 0 if v < 0 else bottom if v > bottom else int(v)
                         place = (v * width + u) * 3
                         red += data[place]
                         green += data[place + 1]

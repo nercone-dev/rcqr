@@ -32,14 +32,14 @@ hip = ["mibri/hip"]
 [dependencies]
 clap = { version = "4.6.7", features = ["derive"] }
 encoding_rs = "0.8.35"
-mibri = { version = "1.0.0", default-features = false, features = ["cpu"] }
+mibri = { version = "2.0.0", default-features = false, features = ["cpu"] }
 png = "0.18.1"
 
 [dev-dependencies]
-mibri = { version = "1.0.0", default-features = false, features = ["cpu"] }
+mibri = { version = "2.0.0", default-features = false, features = ["cpu"] }
 
 [build-dependencies]
-mibri = { version = "1.0.0", default-features = false }
+mibri = { version = "2.0.0", default-features = false }
 
 # The kernels are a part of the crate, and slower than interpreted ones without optimization.
 [profile.dev]

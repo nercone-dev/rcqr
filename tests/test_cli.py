@@ -100,12 +100,24 @@ def test_replaced_files_keep_what_they_are(tmp_path: Path) -> None:
     assert rcqr(["g", "a", "-o", str(link)])[0] == 0
     assert link.is_symlink() and path.read_text() == RCQR1.from_text("a").to_svg()
     assert path.stat().st_mode & 0o777 == 0o640
+    # New files get another group than this one in some folders, and members of that could read them.
+    for group in os.getgroups():
+        try:
+            os.chown(path, -1, group)
+        except OSError:
+            continue
+        assert rcqr(["g", "a", "-o", str(path)])[0] == 0
+        assert (path.stat().st_gid, path.stat().st_mode & 0o777) == (group, 0o640)
     # Files are limited to one block of 512 or 1024 bytes, so that writing fails in the middle.
     command = f'trap "" XFSZ; ulimit -f 1; exec "{sys.executable}" -m rcqr g "$1" -o "$2"'
     before = path.read_text()
     result = subprocess.run(["sh", "-c", command, "sh", "b" * 500, str(path)], stderr=subprocess.PIPE)
     assert (result.returncode, result.stderr.decode()) == (1, f"rcqr: {path}: cannot write the file\n")
     assert path.read_text() == before and sorted(os.listdir(tmp_path)) == ["a.svg", "b.svg"]
+
+def test_folders_that_do_not_exist_are_no_files(tmp_path: Path) -> None:
+    assert rcqr(["g", "a", "-o", str(tmp_path / "new") + os.sep])[0] == 1
+    assert os.listdir(tmp_path) == []
 
 @pytest.mark.skipif(os.name != "posix", reason="needs a POSIX shell")
 def test_messages_stay_out_of_the_image() -> None:

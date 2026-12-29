@@ -41,6 +41,11 @@ impl Luma {
         self.height
     }
 
+    /// The value of each pixel.
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
     /// The values on the shared [`crate::helpers::Processor`].
     pub fn buffer(&self) -> Result<&Buffer<u8>, Error> {
         self.data.buffer()

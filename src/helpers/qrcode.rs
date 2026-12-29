@@ -702,6 +702,9 @@ impl QRCode {
         modules: &Grid<bool>,
         confidence: &Grid<u8>,
     ) -> Result<Vec<(QRErrorCorrection, u8)>, Error> {
+        if confidence.size() != modules.size() {
+            return Err(Error::SymbolSize);
+        }
         let copies = Self::format_positions(Self::version_of(modules.size())?)?.map(|positions| {
             let mut word = 0;
             let mut erased = 0;

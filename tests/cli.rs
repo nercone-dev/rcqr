@@ -161,7 +161,7 @@ fn files_are_replaced_as_a_whole() {
 #[cfg(unix)]
 #[test]
 fn replaced_files_keep_what_they_are() {
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     let folder = file("kept");
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir(&folder).unwrap();
@@ -176,6 +176,17 @@ fn replaced_files_keep_what_they_are() {
     assert_eq!(before, RCQR1::from_text("a").unwrap().to_svg(4));
     let mode = std::fs::metadata(&path).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o640);
+    // New files get another group than this one in some folders, and members of that could read them.
+    let groups = Command::new("id").arg("-G").output().unwrap();
+    for group in text(&groups.stdout).split_whitespace() {
+        let group = group.parse().unwrap();
+        if std::os::unix::fs::chown(&path, None, Some(group)).is_ok() {
+            let output = rcqr(&["g", "a", "-o", path.to_str().unwrap()], b"");
+            assert_eq!(output.status.code(), Some(0));
+            let new = std::fs::metadata(&path).unwrap();
+            assert_eq!((new.gid(), new.mode() & 0o777), (group, 0o640));
+        }
+    }
     // Files are limited to one block of 512 or 1024 bytes, so that writing fails in the middle.
     let output = Command::new("sh")
         .args([

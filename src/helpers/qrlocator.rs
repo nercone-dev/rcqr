@@ -1,9 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use crate::error::Error;
 use crate::helpers::{Grid, Homography, Luma, Mirrored, Point, Processor, QRCode, RGB, Raster};
 use crate::kernels::QRLocatorKernels;
+use mibri::algorithm::RunLength;
 use mibri::kernel::{Float, UInt2};
 use mibri::{Buffer, Invocation};
 
@@ -27,6 +28,93 @@ struct QRPattern<'a> {
     /// Where its center should be, in modules, and how far away it may be.
     expected: Point,
     reach: i32,
+}
+
+/// The lines of an image that are searched for finder patterns at once.
+#[derive(Clone, Copy)]
+struct QRLines {
+    /// Every so many rows of the image.
+    step: usize,
+    /// Whether it is those between them.
+    others: bool,
+    first: usize,
+    count: usize,
+}
+
+impl QRLines {
+    /// All lines of an image with so many rows, up to `band` at once.
+    fn of(height: usize, step: usize, others: bool, band: usize) -> impl Iterator<Item = QRLines> {
+        let every = (height - step / 2).div_ceil(step);
+        let lines = if others { height - every } else { every };
+        (0..lines).step_by(band).map(move |first| QRLines {
+            step,
+            others,
+            first,
+            count: band.min(lines - first),
+        })
+    }
+
+    /// The row of the image that a line is, which kernels know, too.
+    fn row_of(&self, line: usize) -> usize {
+        let (line, middle) = (self.first + line, self.step / 2);
+        if !self.others {
+            return middle + line * self.step;
+        }
+        // With a step of 1 there are no others.
+        let each = (self.step - 1).max(1);
+        let place = line % each;
+        line / each * self.step + place + usize::from(place >= middle)
+    }
+}
+
+/// What the searches of an image for finder patterns, with other limits
+/// between dark and light, have in common.
+struct QRSearch {
+    /// The number of pixels on each side of a tile.
+    tile: usize,
+    /// The least and the largest luma of each tile.
+    ranges: Buffer<UInt2>,
+    /// Memory for some lines: one value per pixel.
+    dark: Buffer<u8>,
+    /// Room for as many runs: where they begin, and the value of their pixels.
+    starts: Buffer<u32>,
+    values: Buffer<u8>,
+    count: Buffer<u32>,
+    /// Whether each run can begin a finder pattern.
+    fits: Buffer<u8>,
+}
+
+impl QRSearch {
+    fn new(processor: &Processor, luma: &Luma) -> Result<QRSearch, Error> {
+        let (width, height) = (luma.width(), luma.height());
+        // Kernels count pixels with 32 bits, and multiply lengths.
+        Processor::count(width * height)?;
+        Processor::count((width + 1).saturating_mul(QRLocatorKernels::MOST_SHARES))?;
+        let tile = width.max(height).div_ceil(QRLocator::TILES).max(8);
+        let tiles = [width.div_ceil(tile), height.div_ceil(tile)];
+        let ranges = processor.buffer(tiles[0] * tiles[1])?;
+        let kernel = QRLocatorKernels::tile_ranges(
+            luma.buffer()?,
+            Processor::count(width)?,
+            Processor::count(height)?,
+            Processor::count(tile)?,
+            Processor::count((tile / 24).max(1))?,
+            &ranges,
+        );
+        let size = [Processor::count(tiles[0])?, Processor::count(tiles[1])?];
+        processor.run(kernel, size)?;
+        // As many whole lines that the memory stays small.
+        let pixels = (QRLocatorKernels::BAND / width).clamp(1, height) * width;
+        Ok(QRSearch {
+            tile,
+            ranges,
+            dark: processor.buffer(pixels)?,
+            starts: processor.buffer(pixels)?,
+            values: processor.buffer(pixels)?,
+            count: processor.buffer(1)?,
+            fits: processor.buffer(pixels)?,
+        })
+    }
 }
 
 /// Where a QR code is in an image.
@@ -181,6 +269,8 @@ impl QRLocator {
     pub const MIN_HITS: u32 = 2;
     /// Side of the cells, in pixels, by which candidates are looked up.
     const CELL: i64 = 32;
+    /// The runs of pixels that the host looks through at once.
+    const RUNS: usize = 1 << 14;
     /// Smaller modules, in pixels, cannot be told apart.
     pub const MIN_MODULE: f64 = 1.0;
     pub const MAX_FINDERS: usize = 12;
@@ -202,12 +292,6 @@ impl QRLocator {
     const REFINE_ROUNDS: usize = 8;
     const MIXED_POINTS: usize = 4;
     const MIXED_ROUNDS: usize = 6;
-    /// The places for a pattern that are compared first. It mostly is where it should be.
-    const NEAR_PLACES: usize = 64;
-    /// The candidates per scan line for which there is room at first.
-    const ROOM: usize = 16;
-    /// The most candidates for which there is room at first. More are rare in a real image.
-    const MAX_ROOM: usize = 1 << 16;
 
     /// Uses [`Self::THRESHOLDS`]' first value if `threshold` is not between 0 and 1.
     pub fn new(raster: &Raster, inverted: bool, threshold: f64) -> Result<QRLocator, Error> {
@@ -216,21 +300,31 @@ impl QRLocator {
 
     /// The same as [`Self::new`], for several locators that share an image.
     pub fn from_luma(luma: Arc<Luma>, inverted: bool, threshold: f64) -> Result<QRLocator, Error> {
+        let search = QRSearch::new(Processor::shared()?, &luma)?;
+        Self::with_search(luma, inverted, threshold, &search)
+    }
+
+    fn with_search(
+        luma: Arc<Luma>,
+        inverted: bool,
+        threshold: f64,
+        search: &QRSearch,
+    ) -> Result<QRLocator, Error> {
         let threshold = if threshold > 0.0 && threshold < 1.0 {
             threshold
         } else {
             Self::THRESHOLDS[0]
         };
-        let tile = luma.width().max(luma.height()).div_ceil(Self::TILES).max(8);
+        let columns = luma.width().div_ceil(search.tile);
         let mut locator = QRLocator {
             inverted,
-            tile,
-            columns: luma.width().div_ceil(tile),
-            limits: Self::tile_limits(&luma, inverted, threshold, tile)?,
+            tile: search.tile,
+            columns,
+            limits: Self::tile_limits(search, columns, inverted, threshold)?,
             finders: Vec::new(),
             luma,
         };
-        locator.finders = locator.search()?;
+        locator.finders = locator.search(search)?;
         Ok(locator)
     }
 
@@ -243,6 +337,7 @@ impl QRLocator {
         raster: &Raster,
     ) -> Result<impl Iterator<Item = Result<QRLocation, Error>> + use<>, Error> {
         let luma = Arc::new(raster.to_luma()?);
+        let search = QRSearch::new(Processor::shared()?, &luma)?;
         let luma_side = luma.width().min(luma.height());
         let kinds = Self::THRESHOLDS
             .into_iter()
@@ -255,7 +350,7 @@ impl QRLocator {
             move |kind| -> Box<dyn Iterator<Item = Result<QRLocation, Error>>> {
                 match kind {
                     Some((threshold, inverted)) => {
-                        match Self::from_luma(luma.clone(), inverted, threshold) {
+                        match Self::with_search(luma.clone(), inverted, threshold, &search) {
                             Ok(locator) => {
                                 if locator.finders.len() >= 2 {
                                     locators.push(locator.clone());
@@ -287,63 +382,58 @@ impl QRLocator {
         Ok(places.take_while(move |location| !std::mem::replace(&mut failed, location.is_err())))
     }
 
+    /// For each tile, the luma from which (inverted) or up to which a pixel is dark.
     fn tile_limits(
-        luma: &Luma,
+        search: &QRSearch,
+        columns: usize,
         inverted: bool,
         threshold: f64,
-        tile: usize,
     ) -> Result<Mirrored<i32>, Error> {
         let processor = Processor::shared()?;
-        let tiles = [luma.width().div_ceil(tile), luma.height().div_ceil(tile)];
         // By the difference between the brightest and the darkest pixel, so that every
         // device rounds alike.
         let ways: Vec<i32> = (0..256)
             .map(|difference| (f64::from(difference) * threshold).ceil() as i32)
             .collect();
-        let ranges = processor.buffer(tiles[0] * tiles[1])?;
-        let limits = processor.buffer(tiles[0] * tiles[1])?;
-        let size = [Processor::count(tiles[0])?, Processor::count(tiles[1])?];
-        let mut commands = processor.commands();
-        let kernel = QRLocatorKernels::tile_ranges(
-            luma.buffer()?,
-            Processor::count(luma.width())?,
-            Processor::count(luma.height())?,
-            Processor::count(tile)?,
-            Processor::count((tile / 24).max(1))?,
-            &ranges,
-        );
-        commands.dispatch(kernel, size)?;
+        let tiles = search.ranges.len();
+        let limits = processor.buffer(tiles)?;
         let kernel = QRLocatorKernels::tile_limits(
-            &ranges,
+            &search.ranges,
             &processor.upload(&ways)?,
             Self::MIN_CONTRAST as u32,
             u32::from(inverted),
             &limits,
         );
-        commands.dispatch(kernel, size)?;
-        commands.submit()?;
+        let size = [
+            Processor::count(columns)?,
+            Processor::count(tiles / columns)?,
+        ];
+        processor.run(kernel, size)?;
         Mirrored::from_buffer(limits)
     }
 
-    /// The luma from which (inverted) or up to which a pixel is dark; `None` outside the image.
-    fn limit(&self, x: i64, y: i64) -> Option<i32> {
-        let (x, y) = (usize::try_from(x).ok()?, usize::try_from(y).ok()?);
-        if x >= self.luma.width() || y >= self.luma.height() {
-            return None;
-        }
-        Some(self.limits[y / self.tile * self.columns + x / self.tile])
+    /// The luma from which (inverted) or up to which a pixel is dark.
+    fn limit_at(&self, x: usize, y: usize) -> i32 {
+        self.limits[y / self.tile * self.columns + x / self.tile]
     }
 
+    fn is_dark<T: PartialOrd>(&self, value: T, limit: T) -> bool {
+        if self.inverted {
+            value >= limit
+        } else {
+            value <= limit
+        }
+    }
+
+    /// Whether a point is dark, by the brightness between the pixels around
+    /// it. Outside the image nothing is.
     fn dark_at(&self, (x, y): Point) -> bool {
-        self.limit(x.floor() as i64, y.floor() as i64)
-            .is_some_and(|limit| {
-                let (value, limit) = (self.luma.at(x, y), f64::from(limit));
-                if self.inverted {
-                    value >= limit
-                } else {
-                    value <= limit
-                }
-            })
+        let inside =
+            x >= 0.0 && y >= 0.0 && x < self.luma.width() as f64 && y < self.luma.height() as f64;
+        inside && {
+            let limit = self.limit_at(x as usize, y as usize);
+            self.is_dark(self.luma.at(x, y), f64::from(limit))
+        }
     }
 
     // Finder patterns
@@ -353,100 +443,233 @@ impl QRLocator {
         &self.finders
     }
 
-    fn search(&self) -> Result<Vec<QRFinder>, Error> {
-        let processor = Processor::shared()?;
+    fn search(&self, search: &QRSearch) -> Result<Vec<QRFinder>, Error> {
         let step = (self.luma.height() / Self::SCAN_LINES).max(1);
-        let mut found = in_reals!(processor, self.scan(processor, step))?;
+        let mut crossed = self.scan(search, step, false)?;
+        let mut found = Self::merge(&crossed);
         if found.len() < 3 && step > 1 {
-            found = in_reals!(processor, self.scan(processor, 1))?;
+            crossed.extend(self.scan(search, step, true)?);
+            // Stable: those of a row stay in their order.
+            crossed.sort_by_key(|&(row, _)| row);
+            found = Self::merge(&crossed);
         }
         found.sort_by_key(|finder| std::cmp::Reverse(finder.hits));
         found.truncate(Self::MAX_FINDERS);
         Ok(found)
     }
 
-    /// The candidates crossed by at least [`Self::MIN_HITS`] of the lines `step` pixels apart.
-    fn scan<T: Float>(&self, processor: &Processor, step: usize) -> Result<Vec<QRFinder>, Error> {
-        let lines = (self.luma.height() - step / 2).div_ceil(step);
-        let mut room = (lines * Self::ROOM).min(Self::MAX_ROOM);
-        let (places, values) = loop {
-            let count = processor.upload(&[0u32])?;
-            let places = processor.buffer::<UInt2>(room)?;
-            let values = processor.buffer::<T>(room * 3)?;
-            let kernel = QRLocatorKernels::scan(
-                self.luma.buffer()?,
-                self.limits.buffer()?,
-                Processor::count(self.luma.width())?,
-                Processor::count(self.luma.height())?,
-                Processor::count(self.tile)?,
-                u32::from(self.inverted),
-                Processor::count(step)?,
-                T::from_f64(Self::MIN_MODULE),
-                &count,
-                &places,
-                &values,
-            );
-            processor.run(kernel, Processor::count(lines)?)?;
-            let count = count.read()?[0] as usize;
-            if count == 0 {
-                return Ok(Vec::new());
+    /// What looks like a finder pattern along rows `step` pixels apart, or
+    /// those between them, and along the column and the row through its
+    /// center. They are in the order of the rows, which come with them.
+    fn scan(
+        &self,
+        search: &QRSearch,
+        step: usize,
+        others: bool,
+    ) -> Result<Vec<(usize, QRFinder)>, Error> {
+        let width = self.luma.width();
+        let band = search.dark.len() / width;
+        let mut found = Vec::new();
+        let (mut starts, mut fits) = (vec![0; Self::RUNS + 5], vec![0; Self::RUNS]);
+        for lines in QRLines::of(self.luma.height(), step, others, band) {
+            let runs = self.runs(search, &lines)?;
+            // Of five runs, the last can end with the last line.
+            let end = Processor::count(lines.count * width)?;
+            for first in (0..runs.saturating_sub(4)).step_by(Self::RUNS) {
+                let count = Self::RUNS.min(runs - 4 - first);
+                let known = (count + 5).min(runs - first);
+                search.fits.slice(first..).read_into(&mut fits[..count])?;
+                let part = search.starts.slice(first..);
+                part.read_into(&mut starts[..known])?;
+                starts[known..].fill(end);
+                for i in (0..count).filter(|&i| fits[i] != 0) {
+                    let starts: [usize; 6] = std::array::from_fn(|run| starts[i + run] as usize);
+                    let line = starts[0] / width;
+                    let row = lines.row_of(line);
+                    let finder = self.finder(row, starts.map(|start| start - line * width));
+                    found.extend(finder.map(|finder| (row, finder)));
+                }
             }
-            if count <= room {
-                let values = Processor::read_reals(&values.slice(..count * 3))?;
-                break (places.slice(..count).read()?, values);
-            }
-            room = count;
-        };
-        // The device finds them in any order, and that in which they are merged matters.
-        let mut order: Vec<usize> = (0..places.len()).collect();
-        order.sort_unstable_by_key(|&i| (places[i].x(), places[i].y()));
-        let mut found: Vec<QRFinder> = Vec::new();
-        let mut cells = HashMap::new();
-        for i in order {
-            let new = QRFinder {
-                x: values[i * 3],
-                y: values[i * 3 + 1],
-                module: values[i * 3 + 2],
-                hits: 1,
-            };
-            Self::merge(&mut found, &mut cells, new);
         }
-        found.retain(|finder| finder.hits >= Self::MIN_HITS);
         Ok(found)
     }
 
-    /// Adds `new` to the candidate at its place, or to `found` if there is none.
-    ///
-    /// `cells` holds the indexes of the candidates that reach into each cell
-    /// of the image, so that only those nearby are compared.
-    fn merge(
-        found: &mut Vec<QRFinder>,
-        cells: &mut HashMap<(i64, i64), Vec<usize>>,
-        new: QRFinder,
-    ) {
-        let cell = |value: f64| (value.floor() as i64).div_euclid(Self::CELL);
-        let near = cells.get(&(cell(new.x), cell(new.y)));
-        let same = near.into_iter().flatten().copied().find(|&i| {
-            let old = &found[i];
-            (old.x - new.x).abs().max((old.y - new.y).abs()) < 2.0 * old.module
-        });
-        let Some(same) = same else {
-            let reach = 2.0 * new.module;
-            for column in cell(new.x - reach)..=cell(new.x + reach) {
-                for row in cell(new.y - reach)..=cell(new.y + reach) {
-                    cells.entry((column, row)).or_default().push(found.len());
-                }
+    /// Finds the runs of dark and light pixels in some lines, whose pixels
+    /// are numbered one after another. For each but the last four, `fits` gets
+    /// whether the five from it on can have the proportions of a finder pattern.
+    fn runs(&self, search: &QRSearch, lines: &QRLines) -> Result<usize, Error> {
+        let processor = Processor::shared()?;
+        let width = Processor::count(self.luma.width())?;
+        let dark = search.dark.slice(..lines.count * self.luma.width());
+        let kernel = QRLocatorKernels::darken(
+            self.luma.buffer()?,
+            self.limits.buffer()?,
+            width,
+            Processor::count(self.tile)?,
+            self.inverted,
+            Processor::count(lines.step)?,
+            u32::from(lines.others),
+            Processor::count(lines.first)?,
+            &dark,
+        );
+        let size = [
+            Processor::count(self.columns)?,
+            Processor::count(lines.count)?,
+        ];
+        let mut commands = processor.commands();
+        commands.dispatch(kernel, size)?;
+        let (starts, values) = (&search.starts, &search.values);
+        RunLength::encode(&mut commands, &dark, starts, values, &search.count)?;
+        commands.submit()?;
+        let runs = search.count.read()?[0] as usize;
+        // More than pixels can only come from a device that is broken.
+        if runs > dark.len() {
+            return Err(Error::Device);
+        }
+        if runs < 5 {
+            return Ok(runs);
+        }
+        let kernel = QRLocatorKernels::proportions(
+            width,
+            (Self::MIN_MODULE * 7.0) as u32 - 1,
+            &starts.slice(..runs),
+            &values.slice(..runs),
+            &search.fits,
+        );
+        processor.run(kernel, Processor::count(runs - 4)?)?;
+        Ok(runs)
+    }
+
+    /// The finder pattern in five runs of a row that begin and end before
+    /// these pixels, if the edges between them and those along the column
+    /// and the row through its center have the proportions of one.
+    fn finder(&self, y: usize, starts: [usize; 6]) -> Option<QRFinder> {
+        let row = self.luma.row(y);
+        let limits = &self.limits[y / self.tile * self.columns..];
+        // Between the centers of two pixels, or where the row begins or ends.
+        let edges = starts.map(|x| {
+            if x == 0 || x >= row.len() {
+                return x as f64;
             }
-            found.push(new);
-            return;
+            x as f64 - 0.5 + Self::crossing(limits[x / self.tile], row[x - 1], row[x])
+        });
+        Self::module_of(edges)?;
+        let [first, _, c, d, _, last] = edges;
+        let (x, longest) = (((c + d) / 2.0) as usize, last - first);
+        let (down, height) = self.cross(x, y, true, longest)?;
+        let (across, width) = self.cross(x, down.floor() as usize, false, longest)?;
+        Some(QRFinder {
+            x: across,
+            y: down,
+            module: (width + height) / 2.0,
+            hits: 1,
+        })
+    }
+
+    /// The module size if the five runs between these edges have the
+    /// proportions 1:1:3:1:1 of a finder pattern.
+    fn module_of([a, b, c, d, e, f]: [f64; 6]) -> Option<f64> {
+        let runs = [b - a, c - b, d - c, e - d, f - e];
+        let module = runs.iter().sum::<f64>() / 7.0;
+        let slack = module * 0.6;
+        let fits = [0, 1, 3, 4]
+            .into_iter()
+            .all(|i| (runs[i] - module).abs() < slack)
+            && (runs[2] - module * 3.0).abs() < slack * 2.0;
+        (fits && module >= Self::MIN_MODULE).then_some(module)
+    }
+
+    /// Where the brightness passes `limit` between the centers of two
+    /// neighboring pixels with these values, as a share of the way.
+    fn crossing(limit: i32, before: u8, after: u8) -> f64 {
+        if before == after {
+            return 0.5;
+        }
+        let (before, after) = (i32::from(before), i32::from(after));
+        (f64::from(limit - before) / f64::from(after - before)).clamp(0.0, 1.0)
+    }
+
+    /// The center and the module size of a finder pattern on the horizontal
+    /// or vertical line through a pixel, measured along that line.
+    fn cross(&self, x: usize, y: usize, vertical: bool, longest: f64) -> Option<(f64, f64)> {
+        let (width, height) = (self.luma.width(), self.luma.height());
+        if x >= width || y >= height {
+            return None;
+        }
+        // The value of a pixel of the line, and the limit there; `None` outside the image.
+        let (start, size) = if vertical { (y, height) } else { (x, width) };
+        let look = |at: Option<usize>| {
+            let at = at.filter(|&at| at < size)?;
+            let (x, y) = if vertical { (x, at) } else { (at, y) };
+            Some((self.luma.data()[y * width + x], self.limit_at(x, y)))
         };
-        let old = &mut found[same];
-        let hits = f64::from(old.hits);
-        let total = hits + 1.0;
-        old.x = (old.x * hits + new.x) / total;
-        old.y = (old.y * hits + new.y) / total;
-        old.module = (old.module * hits + new.module) / total;
-        old.hits += 1;
+        let dark =
+            |at| look(at).is_some_and(|(value, limit)| self.is_dark(i32::from(value), limit));
+        if !dark(Some(start)) {
+            return None;
+        }
+        let mut edges = [0.0; 6];
+        for (side, sign) in [-1, 1].into_iter().enumerate() {
+            let place = |distance: isize| start.checked_add_signed(sign * distance);
+            let mut distance = 1;
+            for (edge, state) in [true, false, true].into_iter().enumerate() {
+                while dark(place(distance)) == state {
+                    distance += 1;
+                    if distance as f64 > longest {
+                        return None;
+                    }
+                }
+                let way = match (look(place(distance)), look(place(distance - 1))) {
+                    (Some((after, limit)), Some((before, _))) => {
+                        Self::crossing(limit, before, after)
+                    }
+                    // The image ends half a pixel from the center of the last one.
+                    _ => 0.5,
+                };
+                let (sign, at) = (sign as f64, start as f64 + (sign * distance) as f64);
+                // The sides are measured away from the middle, and the edges are in order.
+                let number = if side == 0 { 2 - edge } else { 3 + edge };
+                edges[number] = at + 0.5 - sign * (1.0 - way);
+                distance += 1;
+            }
+        }
+        let module = Self::module_of(edges)?;
+        Some(((edges[0] + edges[5]) / 2.0, module))
+    }
+
+    /// The candidates that these are, crossed at least [`Self::MIN_HITS`] times.
+    fn merge(crossed: &[(usize, QRFinder)]) -> Vec<QRFinder> {
+        let mut found: Vec<QRFinder> = Vec::new();
+        // The indexes of the candidates that reach into each cell of the image, so that
+        // only those nearby are compared.
+        let mut cells: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+        let cell = |value: f64| (value.floor() as i64).div_euclid(Self::CELL);
+        for (_, new) in crossed {
+            let near = cells.get(&(cell(new.x), cell(new.y)));
+            let same = near.into_iter().flatten().copied().find(|&i| {
+                let old = &found[i];
+                (old.x - new.x).abs().max((old.y - new.y).abs()) < 2.0 * old.module
+            });
+            let Some(same) = same else {
+                let reach = 2.0 * new.module;
+                for column in cell(new.x - reach)..=cell(new.x + reach) {
+                    for row in cell(new.y - reach)..=cell(new.y + reach) {
+                        cells.entry((column, row)).or_default().push(found.len());
+                    }
+                }
+                found.push(*new);
+                continue;
+            };
+            let old = &mut found[same];
+            let hits = f64::from(old.hits);
+            let total = hits + 1.0;
+            old.x = (old.x * hits + new.x) / total;
+            old.y = (old.y * hits + new.y) / total;
+            old.module = (old.module * hits + new.module) / total;
+            old.hits += 1;
+        }
+        found.retain(|finder| finder.hits >= Self::MIN_HITS);
+        found
     }
 
     // Symbols
@@ -469,9 +692,10 @@ impl QRLocator {
         }
         triples.sort_by(|a, b| a.0.total_cmp(&b.0));
         triples.truncate(Self::MAX_TRIPLES);
+        let locator = Arc::new(self);
         triples
             .into_iter()
-            .flat_map(move |(_, triple)| self.fit_both(triple))
+            .flat_map(move |(_, triple)| locator.clone().fit_both(triple))
     }
 
     /// Yields the possible places of QR codes of this polarity of which only
@@ -484,15 +708,17 @@ impl QRLocator {
             Ok(triples) => (triples, None),
             Err(e) => (Vec::new(), Some(Err(e))),
         };
+        let locator = Arc::new(self);
         let places = triples.into_iter().flat_map(move |triple| {
             // Only searched for once it is needed, as that takes far longer than the rest.
-            let fits = match self.uncover(triple) {
-                Ok(triples) => triples,
-                Err(e) => return vec![Err(e)],
+            let (fits, problem) = match locator.uncover(triple) {
+                Ok(triples) => (triples, None),
+                Err(e) => (Vec::new(), Some(Err(e))),
             };
+            let locator = locator.clone();
             fits.into_iter()
-                .flat_map(|triple| self.fit_both(triple))
-                .collect()
+                .flat_map(move |triple| locator.clone().fit_both(triple))
+                .chain(problem)
         });
         places.chain(problem)
     }
@@ -524,25 +750,28 @@ impl QRLocator {
     }
 
     /// The symbols with these finder patterns: the corner, and the other two
-    /// in any order. Each is followed by the same ones moved to where they fit best.
+    /// in any order. They are followed by the same ones moved to where they fit best.
     fn fit_both(
-        &self,
+        self: Arc<Self>,
         [corner, a, b]: [QRFinder; 3],
-    ) -> impl Iterator<Item = Result<QRLocation, Error>> + use<> {
+    ) -> impl Iterator<Item = Result<QRLocation, Error>> {
         let turn = (a.x - corner.x) * (b.y - corner.y) - (a.y - corner.y) * (b.x - corner.x);
         let (right, bottom) = if turn > 0.0 { (a, b) } else { (b, a) };
-        let (fits, problem) = match self.fit(&corner, &right, &bottom) {
-            Ok(fits) => (fits, None),
-            Err(e) => (Vec::new(), Some(Err(e))),
-        };
-        let refined = (!fits.is_empty()).then(|| (self.clone(), fits.clone()));
-        // Only computed if the places as they are cannot be read.
-        let refined = refined.into_iter().flat_map(|(locator, fits)| {
-            fits.into_iter()
-                .map(move |location| locator.refine(&location))
+        let mut fits = self.clone().fit(corner, right, bottom);
+        let mut found = VecDeque::new();
+        // Only moved if the places as they are cannot be read.
+        let places = std::iter::from_fn(move || match fits.next() {
+            Some(Ok(location)) => {
+                found.push_back(location);
+                Some(Ok(location))
+            }
+            Some(Err(e)) => {
+                found.clear();
+                Some(Err(e))
+            }
+            None => found.pop_front().map(|location| self.refine(&location)),
         });
         // The patterns are the same in a mirrored symbol, whose rows are the columns seen.
-        let places = fits.into_iter().map(Ok).chain(refined);
         let places = places.flat_map(|location| {
             let mirrored = location.map(|location| QRLocation {
                 transform: location.transform.transposed(),
@@ -551,7 +780,7 @@ impl QRLocator {
             // An error is not needed twice.
             [Some(location), mirrored.ok().map(Ok)]
         });
-        places.flatten().chain(problem)
+        places.flatten()
     }
 
     /// The triples (the corner first) that two finder patterns can belong
@@ -778,11 +1007,51 @@ impl QRLocator {
 
     /// The symbols with these finder patterns, by how well their timing patterns match.
     fn fit(
+        self: Arc<Self>,
+        corner: QRFinder,
+        right: QRFinder,
+        bottom: QRFinder,
+    ) -> impl Iterator<Item = Result<QRLocation, Error>> {
+        let (sizes, problem) = match self.sizes(&corner, &right, &bottom) {
+            Ok(sizes) => (sizes, None),
+            Err(e) => (Vec::new(), Some(Err(e))),
+        };
+        let mut sizes = sizes.into_iter();
+        let mut fits = Vec::new();
+        let mut sorted = None;
+        // One without a mistake comes first, whatever the others are, so these are only
+        // looked at if it cannot be read: the search for the fourth corner takes long.
+        let places = std::iter::from_fn(move || {
+            for size in sizes.by_ref() {
+                match self.fit_of(size, &corner, &right, &bottom) {
+                    Ok(Some((1.0, location))) => return Some(Ok(location)),
+                    Ok(fit) => fits.extend(fit),
+                    Err(e) => {
+                        sizes = Vec::new().into_iter();
+                        fits.clear();
+                        return Some(Err(e));
+                    }
+                }
+            }
+            let sorted = sorted.get_or_insert_with(|| {
+                let mut fits = std::mem::take(&mut fits);
+                // Stable: of equal scores, the size nearest the estimate comes first.
+                fits.sort_by(|a, b| b.0.total_cmp(&a.0));
+                fits.into_iter()
+            });
+            sorted.next().map(|(_, location)| Ok(location))
+        });
+        places.chain(problem)
+    }
+
+    /// The sizes in modules that a symbol with these finder patterns can
+    /// have, the likeliest first; none if they do not belong to one.
+    fn sizes(
         &self,
         corner: &QRFinder,
         right: &QRFinder,
         bottom: &QRFinder,
-    ) -> Result<Vec<QRLocation>, Error> {
+    ) -> Result<Vec<usize>, Error> {
         let mut estimate = 0.0;
         for other in [right, bottom] {
             let module = (self.span(corner, other) + self.span(other, corner)) / 2.0;
@@ -792,47 +1061,46 @@ impl QRLocator {
         if estimate + 7.0 > Self::MAX_ESTIMATE
             || !(self.alternates(corner, right, bottom, estimate + 7.0)
                 && self.alternates(corner, bottom, right, estimate + 7.0))
+            || !self.genuine(corner, right, bottom)?
         {
             return Ok(Vec::new());
         }
-        if !self.genuine(corner, right, bottom)? {
-            return Ok(Vec::new());
-        }
         let nearest = ((estimate + 7.0 - 17.0) / 4.0 + 0.5).floor() as i64;
-        let mut fits = Vec::new();
         // The error of the estimate grows with the size.
         let offsets: &[i64] = if nearest >= 10 {
             &[0, -1, 1, -2, 2]
         } else {
             &[0, -1, 1]
         };
-        for offset in offsets {
-            let Some(size) = usize::try_from(nearest + offset)
-                .ok()
-                .and_then(|version| QRCode::size_of(version).ok())
-            else {
-                continue;
-            };
-            let transform = match self.transform(size, corner, right, bottom) {
-                Ok(transform) => transform,
-                Err(e) if e.is_of_device() => return Err(e),
-                Err(_) => continue,
-            };
-            let score = self.timing_score(size, &transform)?;
-            if score >= 0.7 {
-                fits.push((
-                    score,
-                    QRLocation {
-                        size,
-                        transform,
-                        inverted: self.inverted,
-                    },
-                ));
-            }
-        }
-        // Stable: of equal scores, the size nearest the estimate comes first.
-        fits.sort_by(|a, b| b.0.total_cmp(&a.0));
-        Ok(fits.into_iter().map(|(_, location)| location).collect())
+        let versions = offsets
+            .iter()
+            .filter_map(|offset| usize::try_from(nearest + offset).ok());
+        Ok(versions
+            .filter_map(|version| QRCode::size_of(version).ok())
+            .collect())
+    }
+
+    /// The symbol of this size with these finder patterns, and how well its
+    /// timing patterns match, from 0 to 1; `None` if they do not.
+    fn fit_of(
+        &self,
+        size: usize,
+        corner: &QRFinder,
+        right: &QRFinder,
+        bottom: &QRFinder,
+    ) -> Result<Option<(f64, QRLocation)>, Error> {
+        let transform = match self.transform(size, corner, right, bottom) {
+            Ok(transform) => transform,
+            Err(e) if e.is_of_device() => return Err(e),
+            Err(_) => return Ok(None),
+        };
+        let score = self.timing_score(size, &transform)?;
+        let location = QRLocation {
+            size,
+            transform,
+            inverted: self.inverted,
+        };
+        Ok((score >= 0.7).then_some((score, location)))
     }
 
     /// The map from modules to pixels, using the alignment pattern in the
@@ -889,33 +1157,35 @@ impl QRLocator {
     /// The pixel at the center of the pattern nearest to where it should
     /// be; `None` if it is nowhere.
     fn pattern(&self, transform: &Homography, pattern: &QRPattern) -> Result<Option<Point>, Error> {
-        // Half module steps, the nearest first, so that of the places that
-        // match equally well the nearest counts.
-        let steps = -2 * pattern.reach..=2 * pattern.reach;
-        let mut offsets: Vec<(i32, i32)> = steps
-            .clone()
-            .flat_map(|i| steps.clone().map(move |j| (i, j)))
-            .collect();
-        offsets.sort_by_key(|(i, j)| i * i + j * j);
-        let centers: Vec<Point> = offsets
-            .into_iter()
-            .map(|(i, j)| {
-                (
-                    pattern.expected.0 + f64::from(j) / 2.0,
-                    pattern.expected.1 + f64::from(i) / 2.0,
-                )
-            })
-            .collect();
         let (places, expected) = Self::squares(pattern.rings);
         let maps = std::slice::from_ref(transform);
         let mut found = None;
         let mut enough = pattern.least;
-        let (near, far) = centers.split_at(centers.len().min(Self::NEAR_PLACES));
-        for centers in [near, far] {
-            if centers.is_empty() || enough > places.len() {
-                break;
-            }
-            let matches = self.agreeing(maps, centers, &places, &expected, enough)?;
+        // Half module steps, the nearest first, so that of the places that match equally
+        // well the nearest counts. It mostly is where it should be, so rings of places are
+        // compared one after another, each twice as wide as the one before.
+        let most = 2 * pattern.reach;
+        let mut inner = -1;
+        let mut outer = 4;
+        while inner < 2 * most * most && enough <= places.len() {
+            let steps = -most.min(outer)..=most.min(outer);
+            let ring = inner + 1..=outer * outer;
+            let mut offsets: Vec<(i32, i32)> = steps
+                .clone()
+                .flat_map(|i| steps.clone().map(move |j| (i, j)))
+                .filter(|(i, j)| ring.contains(&(i * i + j * j)))
+                .collect();
+            offsets.sort_by_key(|(i, j)| i * i + j * j);
+            let centers: Vec<Point> = offsets
+                .into_iter()
+                .map(|(i, j)| {
+                    (
+                        pattern.expected.0 + f64::from(j) / 2.0,
+                        pattern.expected.1 + f64::from(i) / 2.0,
+                    )
+                })
+                .collect();
+            let matches = self.agreeing(maps, &centers, &places, &expected, enough)?;
             for (&center, matches) in centers.iter().zip(matches) {
                 let matches = matches.ok_or(Error::Infinity)?;
                 if matches >= enough {
@@ -926,6 +1196,7 @@ impl QRLocator {
                     break;
                 }
             }
+            (inner, outer) = (outer * outer, outer * 2);
         }
         let Some((mut x, mut y)) = found else {
             return Ok(None);
@@ -1016,17 +1287,15 @@ impl QRLocator {
             .collect()
     }
 
-    /// The brightness at each place through a map, and whether it is dark,
-    /// which is `None` at infinity.
-    fn looks<T: Float>(
+    /// Whether each place is dark through a map, which is `None` at infinity.
+    fn darks<T: Float>(
         &self,
         processor: &Processor,
         map: &Homography,
         places: &[Point],
-    ) -> Result<(Vec<f64>, Vec<Option<bool>>), Error> {
-        let values = processor.buffer::<T>(places.len())?;
-        let darks = processor.buffer::<u8>(places.len())?;
-        let kernel = QRLocatorKernels::looks(
+    ) -> Result<Vec<Option<bool>>, Error> {
+        let out = processor.buffer::<u8>(places.len())?;
+        let kernel = QRLocatorKernels::darks::<T>(
             self.luma.buffer()?,
             self.limits.buffer()?,
             Processor::count(self.luma.width())?,
@@ -1035,13 +1304,39 @@ impl QRLocator {
             u32::from(self.inverted),
             &Self::upload_maps(processor, std::slice::from_ref(map))?,
             &Self::upload_points(processor, places)?,
-            &values,
-            &darks,
+            &out,
         );
         processor.run(kernel, Processor::count(places.len())?)?;
-        let darks = darks.read()?.into_iter();
-        let darks = darks.map(|dark| (dark < 2).then_some(dark == 1)).collect();
-        Ok((Processor::read_reals(&values)?, darks))
+        let darks = out.read()?.into_iter();
+        Ok(darks.map(|dark| (dark < 2).then_some(dark == 1)).collect())
+    }
+
+    /// Through each map, the brightness of the modules with their signs, added
+    /// up; `None` if one of them is at infinity.
+    fn contrasts<T: Float>(
+        &self,
+        processor: &Processor,
+        maps: &[Homography],
+        modules: &[(Point, f64)],
+    ) -> Result<Vec<Option<f64>>, Error> {
+        if maps.is_empty() || modules.is_empty() {
+            return Ok(vec![Some(0.0); maps.len()]);
+        }
+        let out = processor.buffer::<T>(maps.len())?;
+        let kernel = QRLocatorKernels::contrasts::<T>(
+            self.luma.buffer()?,
+            Processor::count(self.luma.width())?,
+            Processor::count(self.luma.height())?,
+            &Self::upload_maps(processor, maps)?,
+            &processor.upload_reals(modules.iter().flat_map(|&((x, y), _)| [x, y]))?,
+            &processor.upload_reals(modules.iter().map(|&(_, sign)| sign))?,
+            &out,
+        );
+        processor.run(kernel, Processor::count(maps.len())?)?;
+        let totals = Processor::read_reals(&out)?.into_iter();
+        Ok(totals
+            .map(|total| (!total.is_nan()).then_some(total))
+            .collect())
     }
 
     /// `location` with the corners of the symbol moved to where the modules
@@ -1055,10 +1350,10 @@ impl QRLocator {
         };
         let sign = |dark: bool| if dark == self.inverted { 1.0 } else { -1.0 };
         let known = function.cells().iter().enumerate();
-        let mut modules: Vec<(f64, f64, f64)> = known
+        let mut modules: Vec<(Point, f64)> = known
             .filter_map(|(i, &value)| {
                 let (row, column) = (i / size, i % size);
-                Some((column as f64 + 0.5, row as f64 + 0.5, sign(value?)))
+                Some(((column as f64 + 0.5, row as f64 + 0.5), sign(value?)))
             })
             .collect();
         // The nearest modules of the quiet zone are light. Without them, the
@@ -1066,33 +1361,20 @@ impl QRLocator {
         for i in 0..size {
             let along = i as f64 + 0.5;
             for beside in [-0.5, size as f64 + 0.5] {
-                modules.push((along, beside, sign(false)));
-                modules.push((beside, along, sign(false)));
+                modules.push(((along, beside), sign(false)));
+                modules.push(((beside, along), sign(false)));
             }
         }
+        let places: Vec<Point> = modules.iter().map(|&(place, _)| place).collect();
         let processor = Processor::shared()?;
-        let looks = |map: &Homography, modules: &[(f64, f64, f64)]| {
-            let places: Vec<Point> = modules.iter().map(|&(x, y, _)| (x, y)).collect();
-            in_reals!(processor, self.looks(processor, map, &places))
-        };
         // Only modules that are as they should be count; the others may be covered.
-        let seen = |map: &Homography| -> Result<Vec<(f64, f64, f64)>, Error> {
-            let (_, darks) = looks(map, &modules)?;
+        let seen = |map: &Homography| -> Result<Vec<(Point, f64)>, Error> {
+            let darks = in_reals!(processor, self.darks(processor, map, &places))?;
             let modules = modules.iter().zip(darks);
             Ok(modules
-                .filter(|((_, _, sign), dark)| *dark == Some((*sign > 0.0) == self.inverted))
+                .filter(|((_, sign), dark)| *dark == Some((*sign > 0.0) == self.inverted))
                 .map(|(module, _)| *module)
                 .collect())
-        };
-        // `None` if one of the modules is at infinity.
-        let contrast = |map: &Homography, modules: &[(f64, f64, f64)]| {
-            if modules.is_empty() {
-                return Ok(Some(0.0));
-            }
-            let (values, darks) = looks(map, modules)?;
-            let values = modules.iter().zip(values);
-            let total = values.fold(0.0, |total, ((_, _, sign), value)| total + sign * value);
-            Ok::<_, Error>(darks.iter().all(Option::is_some).then_some(total))
         };
         let far = size as f64;
         let source = [(0.0, 0.0), (far, 0.0), (0.0, far), (far, far)];
@@ -1103,31 +1385,51 @@ impl QRLocator {
             };
             *place = point;
         }
+        // How the fourth corner follows each of the others without a change of perspective.
+        let moves: Vec<(usize, f64, Point)> = [(0, -1.0), (1, 1.0), (2, 1.0), (3, 0.0)]
+            .into_iter()
+            .flat_map(|(corner, follows)| {
+                [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)]
+                    .map(|direction| (corner, follows, direction))
+            })
+            .collect();
         let mut best = transform;
         let mut step = (target[1].0 - target[0].0).hypot(target[1].1 - target[0].1) / far / 2.0;
         for _ in 0..Self::REFINE_ROUNDS {
             let modules = seen(&best)?;
-            let Some(mut most) = contrast(&best, &modules)? else {
+            let maps = std::slice::from_ref(&best);
+            let most = in_reals!(processor, self.contrasts(processor, maps, &modules))?;
+            let Some(mut most) = most[0] else {
                 return Ok(*location);
             };
-            // How the fourth corner follows each of the others without a change of perspective.
-            for (corner, follows) in [(0, -1.0), (1, 1.0), (2, 1.0), (3, 0.0)] {
-                for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-                    let mut moved = target;
-                    moved[corner].0 += dx * step;
-                    moved[corner].1 += dy * step;
-                    moved[3].0 += dx * step * follows;
-                    moved[3].1 += dy * step * follows;
-                    let Ok(candidate) = Homography::from_points(&source, &moved) else {
-                        continue;
-                    };
-                    let Some(value) = contrast(&candidate, &modules)? else {
-                        continue;
-                    };
-                    if value > most {
-                        (best, most, target) = (candidate, value, moved);
-                    }
-                }
+            // Each move starts from the best place so far. Mostly none is better, so all that
+            // are left are tried at once, and those after a better one again from there.
+            let mut left = &moves[..];
+            while !left.is_empty() {
+                let tried: Vec<_> = left
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(number, &(corner, follows, (dx, dy)))| {
+                        let mut moved = target;
+                        moved[corner].0 += dx * step;
+                        moved[corner].1 += dy * step;
+                        moved[3].0 += dx * step * follows;
+                        moved[3].1 += dy * step * follows;
+                        let map = Homography::from_points(&source, &moved).ok()?;
+                        Some((number, map, moved))
+                    })
+                    .collect();
+                let maps: Vec<Homography> = tried.iter().map(|&(_, map, _)| map).collect();
+                let values = in_reals!(processor, self.contrasts(processor, &maps, &modules))?;
+                let better = tried
+                    .into_iter()
+                    .zip(values)
+                    .find_map(|(tried, value)| Some((tried, value.filter(|&v| v > most)?)));
+                let Some(((number, map, moved), value)) = better else {
+                    break;
+                };
+                (best, most, target) = (map, value, moved);
+                left = &left[number + 1..];
             }
             step *= 0.7;
         }
@@ -1173,13 +1475,12 @@ impl QRLocator {
         let module =
             (target[1].0 - target[0].0).hypot(target[1].1 - target[0].1) / (size - 7) as f64;
         let mut best = Homography::from_points(source, target)?;
-        let score = self.uniformities(std::slice::from_ref(&best), size)?[0];
+        let score = self.uniformities(std::slice::from_ref(&best), size, 0)?[0];
         let mut score = score.ok_or(Error::Infinity)?;
         let mut target = *target;
         let mut step = module / 2.0;
         for reach in [(size / 5).clamp(4, 8) as i32, 1, 1, 1] {
             let center = target[3];
-            let mut corners = Vec::new();
             let mut candidates = Vec::new();
             for i in -reach..=reach {
                 for j in -reach..=reach {
@@ -1188,19 +1489,34 @@ impl QRLocator {
                         center.1 + f64::from(i) * step,
                     );
                     let moved = [target[0], target[1], target[2], corner];
-                    if let Ok(candidate) = Homography::from_points(source, &moved) {
-                        corners.push(corner);
-                        candidates.push(candidate);
+                    if let Ok(map) = Homography::from_points(source, &moved) {
+                        candidates.push((i.abs().max(j.abs()), corner, map));
                     }
                 }
             }
-            let values = self.uniformities(&candidates, size)?;
-            for ((candidate, corner), value) in candidates.into_iter().zip(corners).zip(values) {
-                if let Some(value) = value.filter(|&value| value > score) {
-                    best = candidate;
-                    score = value;
-                    target[3] = corner;
+            // The best place is mostly near the middle. The better the best one so far, the
+            // sooner it is known of the others that they are worse.
+            let mut most: Option<(usize, usize)> = None;
+            for rings in [0..=1, 2..=3, 4..=reach] {
+                let numbers: Vec<usize> = (0..candidates.len())
+                    .filter(|&number| rings.contains(&candidates[number].0))
+                    .collect();
+                let maps: Vec<Homography> = numbers.iter().map(|&n| candidates[n].2).collect();
+                let least = most.map_or(score + 1, |(value, _)| value);
+                let values = self.uniformities(&maps, size, least)?;
+                for (number, value) in numbers.into_iter().zip(values) {
+                    // Of equal ones, the first counts.
+                    let is_better = |value: usize| match most {
+                        Some((best, of)) => value > best || (value == best && number < of),
+                        None => value > score,
+                    };
+                    if let Some(value) = value.filter(|&value| is_better(value)) {
+                        most = Some((value, number));
+                    }
                 }
+            }
+            if let Some((value, number)) = most {
+                (score, target[3], best) = (value, candidates[number].1, candidates[number].2);
             }
             step /= 2.0;
         }
@@ -1209,15 +1525,23 @@ impl QRLocator {
 
     /// Through each map, how many points of the modules in the fourth quarter
     /// are as dark as the center of their module; `None` if one is at infinity.
-    fn uniformities(&self, maps: &[Homography], size: usize) -> Result<Vec<Option<usize>>, Error> {
+    ///
+    /// Numbers below `least` are not exact.
+    fn uniformities(
+        &self,
+        maps: &[Homography],
+        size: usize,
+        least: usize,
+    ) -> Result<Vec<Option<usize>>, Error> {
         if maps.is_empty() {
             return Ok(Vec::new());
         }
         let processor = Processor::shared()?;
         let out = processor.buffer(maps.len())?;
+        let least = Processor::count(least)?;
         let kernel = in_reals!(
             processor,
-            self.uniformity_kernel(processor, maps, size, &out)
+            self.uniformity_kernel(processor, maps, size, least, &out)
         )?;
         processor.run(kernel, Processor::count(maps.len())?)?;
         Ok(Self::finite(out.read()?))
@@ -1228,6 +1552,7 @@ impl QRLocator {
         processor: &Processor,
         maps: &[Homography],
         size: usize,
+        least: u32,
         out: &Buffer<u32>,
     ) -> Result<Invocation, Error> {
         Ok(QRLocatorKernels::uniformity::<T>(
@@ -1240,6 +1565,7 @@ impl QRLocator {
             &Self::upload_maps(processor, maps)?,
             Processor::count(size)?,
             Processor::count((size / 16).max(1))?,
+            least,
             out,
         ))
     }
@@ -1261,9 +1587,7 @@ impl QRLocator {
     /// or, if modules are only a few pixels large, the colors that best
     /// explain the pixels they share.
     pub fn sample(raster: &Raster, location: &QRLocation) -> Result<Grid<RGB>, Error> {
-        if location.size == 0 {
-            return Err(Error::SymbolSize);
-        }
+        QRCode::version_of(location.size)?;
         let processor = Processor::shared()?;
         if Self::side(location)? < Self::MIXED_SIDE {
             return in_reals!(processor, Self::separate(processor, raster, location));
@@ -1277,26 +1601,65 @@ impl QRLocator {
         raster: &Raster,
         location: &QRLocation,
     ) -> Result<Grid<RGB>, Error> {
-        let size = location.size;
-        let out = processor.buffer::<u8>(size * size * 3)?;
-        let infinite = processor.upload(&[0u32])?;
-        let kernel = QRLocatorKernels::sample::<T>(
-            raster.buffer()?,
-            Processor::count(raster.width())?,
-            Processor::count(raster.height())?,
-            &Self::upload_maps(processor, std::slice::from_ref(&location.transform))?,
-            &out,
-            &infinite,
-        );
-        processor.run(kernel, [Processor::count(size)?; 2])?;
-        if infinite.read()?[0] != 0 {
+        let places = [0.3, 0.5, 0.7];
+        let points = places.map(|y| places.map(|x| (x, y)));
+        let points = points.as_flattened();
+        let (size, map) = (location.size, &location.transform);
+        let pixels = Self::pixels::<T>(processor, raster, map, size, 0, points, true)?;
+        if pixels.contains(&QRLocatorKernels::OUTSIDE) {
             return Err(Error::Infinity);
         }
-        let colors = out.read()?;
         Ok(Grid::from_fn(size, |row, column| {
-            let at = (row * size + column) * 3;
-            [colors[at], colors[at + 1], colors[at + 2]]
+            let first = (row * size + column) * points.len();
+            let mut total = [0; 3];
+            let mut last = (QRLocatorKernels::OUTSIDE, [0; 3]);
+            for &pixel in &pixels[first..first + points.len()] {
+                // Points close to each other are often in the same pixel.
+                if pixel != last.0 {
+                    last = (pixel, Self::pixel(raster, pixel));
+                }
+                for (sum, value) in total.iter_mut().zip(last.1) {
+                    *sum += u32::from(value);
+                }
+            }
+            // The mean of nine values up to 255.
+            total.map(|sum| ((sum + 4) / 9) as u8)
         }))
+    }
+
+    /// The number of the pixel under each of `points` of each module, for
+    /// `across` modules on each side that begin `margin` before the symbol.
+    fn pixels<T: Float>(
+        processor: &Processor,
+        raster: &Raster,
+        map: &Homography,
+        across: usize,
+        margin: u32,
+        points: &[Point],
+        clamped: bool,
+    ) -> Result<Vec<u32>, Error> {
+        // The kernel counts pixels with 32 bits.
+        Processor::count(raster.width() * raster.height())?;
+        let count = across * across * points.len();
+        let out = processor.buffer::<u32>(count)?;
+        let kernel = QRLocatorKernels::pixels::<T>(
+            clamped,
+            Processor::count(raster.width())?,
+            Processor::count(raster.height())?,
+            &Self::upload_maps(processor, std::slice::from_ref(map))?,
+            Processor::count(across)?,
+            margin,
+            &Self::upload_points(processor, points)?,
+            &out,
+        );
+        processor.run(kernel, Processor::count(count)?)?;
+        Ok(out.read()?)
+    }
+
+    /// The color of a pixel by its number.
+    fn pixel(raster: &Raster, number: u32) -> RGB {
+        let number = number as usize;
+        raster.pixel(number % raster.width(), number / raster.width())
     }
 
     /// The length in pixels of the shortest side of the modules in the four corners.
@@ -1320,59 +1683,54 @@ impl QRLocator {
         raster: &Raster,
         location: &QRLocation,
     ) -> Result<Grid<RGB>, Error> {
-        const POINTS: usize = QRLocator::MIXED_POINTS * QRLocator::MIXED_POINTS;
+        const SIDE: usize = QRLocator::MIXED_POINTS;
+        const POINTS: usize = SIDE * SIDE;
+        let place = |i: usize| (i as f64 + 0.5) / SIDE as f64;
+        let points: [Point; POINTS] = std::array::from_fn(|i| (place(i % SIDE), place(i / SIDE)));
         // One module more on each side, as the pixels at the border show both.
         let across = location.size + 2;
         let modules = across * across;
-        let pixels = processor.buffer::<u32>(modules * POINTS)?;
-        let kernel = QRLocatorKernels::pixels::<T>(
-            Processor::count(raster.width())?,
-            Processor::count(raster.height())?,
-            &Self::upload_maps(processor, std::slice::from_ref(&location.transform))?,
-            Processor::count(across)?,
-            Self::MIXED_POINTS as u32,
-            &pixels,
-        );
-        processor.run(kernel, Processor::count(modules * POINTS)?)?;
+        let map = &location.transform;
+        let mut under = Self::pixels::<T>(processor, raster, map, across, 1, &points, false)?;
 
-        // The pixels that are met, numbered in that order, and the modules of the points in each.
-        let mut under = pixels.read()?;
-        let mut numbers = HashMap::new();
-        let mut seen: Vec<u8> = Vec::new();
-        let mut over: Vec<Vec<u32>> = Vec::new();
-        for (place, pixel) in under.iter_mut().enumerate() {
-            if *pixel == QRLocatorKernels::OUTSIDE {
-                continue;
-            }
-            let number = *numbers.entry(*pixel).or_insert(over.len());
-            if number == over.len() {
-                let at = *pixel as usize;
-                seen.extend(raster.pixel(at % raster.width(), at / raster.width()));
-                over.push(Vec::new());
-            }
-            over[number].push(Processor::count(place / POINTS)?);
-            *pixel = Processor::count(number)?;
-        }
-        if over.is_empty() {
+        // The points by pixel, those of each pixel in their order.
+        let places = (0..).zip(&under);
+        let mut points: Vec<(u32, u32)> = places
+            .filter(|(_, pixel)| **pixel != QRLocatorKernels::OUTSIDE)
+            .map(|(place, &pixel)| (pixel, place))
+            .collect();
+        points.sort_unstable();
+        if points.is_empty() {
             return Ok(Grid::new(location.size, [0; 3]));
         }
-        let mut starts = vec![0];
-        for modules in &over {
-            starts.push(starts[starts.len() - 1] + Processor::count(modules.len())?);
+        // The pixels that are met get numbers; `over` has the modules of the points in each.
+        let mut seen: Vec<u8> = Vec::new();
+        let mut starts: Vec<u32> = Vec::new();
+        let mut over: Vec<u32> = Vec::with_capacity(points.len());
+        for points in points.chunk_by(|a, b| a.0 == b.0) {
+            let number = Processor::count(starts.len())?;
+            seen.extend(Self::pixel(raster, points[0].0));
+            starts.push(Processor::count(over.len())?);
+            for &(_, place) in points {
+                over.push(place / POINTS as u32);
+                under[place as usize] = number;
+            }
         }
+        let count = Processor::count(starts.len())?;
+        starts.push(Processor::count(over.len())?);
 
         let colors = processor.upload_reals::<T>(vec![0.0; modules * 3])?;
         // What the pixels show beyond the colors found so far.
         let rest = processor.upload_reals::<T>(seen.iter().copied().map(f64::from))?;
         let (under, seen) = (processor.upload(&under)?, processor.upload(&seen)?);
-        let over_all = processor.upload(&over.concat())?;
+        let over = processor.upload(&over)?;
         let starts = processor.upload(&starts)?;
         let mut commands = processor.commands();
         for _ in 0..Self::MIXED_ROUNDS {
             let kernel = QRLocatorKernels::spread(&rest, &under, POINTS as u32, &colors);
             commands.dispatch(kernel, [3, Processor::count(modules)?])?;
-            let kernel = QRLocatorKernels::remain(&seen, &colors, &over_all, &starts, &rest);
-            commands.dispatch(kernel, [3, Processor::count(over.len())?])?;
+            let kernel = QRLocatorKernels::remain(&seen, &colors, &over, &starts, &rest);
+            commands.dispatch(kernel, [3, count])?;
         }
         commands.submit()?;
         let colors = Processor::read_reals(&colors)?;

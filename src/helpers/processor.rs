@@ -1,13 +1,11 @@
 use std::sync::OnceLock;
 
 use mibri::kernel::{Element, Float};
-use mibri::{
-    BackendKind, Buffer, Commands, Device, DeviceOptions, Dispatch, Invocation, Precompiled,
-};
+use mibri::{BackendKind, Buffer, Commands, Device, DeviceOptions, Dispatch, Invocation};
 
 use crate::error::Error;
 
-static KERNELS: Precompiled = mibri::precompiled!();
+mibri::precompiled!(static KERNELS);
 static SHARED: OnceLock<Processor> = OnceLock::new();
 
 /// What computes: a device of [Mibri](mibri), with the kernels of this crate.
@@ -26,7 +24,7 @@ impl Processor {
     pub const VARIABLE: &'static str = "MIBRI_BACKEND";
     /// The threads that [`Self::options`] asks for at most. More hardly read an
     /// image sooner, but take more of the processor's time (.docs/design.md).
-    pub const MAX_THREADS: usize = 4;
+    pub const MAX_THREADS: usize = 2;
 
     /// Uses an open device. With other options than [`Self::options`], it
     /// has to compile or interpret the kernels of this crate.

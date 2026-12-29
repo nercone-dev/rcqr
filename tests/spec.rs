@@ -219,6 +219,59 @@ fn read_in_any_orientation() {
     }
 }
 
+// spec/v1.md section 3.1: if the calibration modules do not suffice, another mask or a larger
+// version is taken, and it fails if neither may change.
+#[test]
+fn symbols_show_the_colors_of_their_layers() {
+    let level = QRErrorCorrection::L;
+    let mut refused = 0;
+    for mask in 0..8 {
+        // Zeros show where the mask inverts, so the same bits make every module light. The first
+        // 12 bits are the mode and the number of bytes, 17, which fill the symbol.
+        let codewords = vec![0; QRCode::total_codewords(1).unwrap()];
+        let inverted = QRCode::draw(1, level, mask, &codewords).unwrap();
+        let positions = QRCode::data_positions(1).unwrap();
+        let bits: Vec<bool> = positions[12..12 + 17 * 8]
+            .iter()
+            .map(|&position| inverted[position])
+            .collect();
+        let data: Vec<u8> = bits
+            .chunks(8)
+            .map(|bits| bits.iter().fold(0, |byte, &bit| byte << 1 | u8::from(bit)))
+            .collect();
+        let make = |version, mask| {
+            let options = RCQR1Options {
+                error_correction: level,
+                version,
+                mask,
+                ..RCQR1Options::default()
+            };
+            RCQR1::from_bytes(&data, &options)
+        };
+        match make(Some(1), Some(mask)) {
+            Ok(symbol) => assert!(RCQR1::calibratable(symbol.code().modules())),
+            Err(e) => {
+                assert_eq!(e, Error::Calibration);
+                refused += 1;
+                let other = make(Some(1), None).unwrap();
+                assert_ne!(other.code().mask(), mask);
+                let larger = make(None, Some(mask)).unwrap();
+                assert_eq!((larger.code().version(), larger.code().mask()), (2, mask));
+            }
+        }
+    }
+    assert!(refused > 0);
+}
+
+#[test]
+fn confidence_has_to_fit() {
+    let (modules, small) = (Grid::new(21, false), Grid::new(17, 255));
+    let formats = QRCode::decode_formats(&modules, &small);
+    assert_eq!(formats, Err(Error::SymbolSize));
+    let format = QRCode::decode_format(&modules, &small);
+    assert_eq!(format, Err(Error::SymbolSize));
+}
+
 // spec/v1.md section 7
 #[test]
 fn ordinary_qr_codes_are_read_as_such() {

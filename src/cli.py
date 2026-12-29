@@ -245,9 +245,13 @@ class CLI:
     def write_file(name: str, data: bytes) -> None:
         """Writes a file, or replaces it as a whole, so that the old one is left as it was if that fails.
 
-        Only in a folder without write permission is it overwritten in place.
+        It is only overwritten in place in a folder without write permission,
+        or if the new one could not belong to the same owner and group.
         """
-        mode: Optional[int] = None
+        # Without its last separator, this would be the name of a file.
+        if name.endswith((os.sep, os.altsep or os.sep)):
+            raise IsADirectoryError(name)
+        old: Optional[os.stat_result] = None
         try:
             status = os.stat(name)
         except FileNotFoundError:
@@ -258,28 +262,49 @@ class CLI:
                 return CLI.overwrite_file(name, data)
             # Opened without a change, to see whether it may be written.
             os.close(os.open(name, os.O_WRONLY))
-            mode = stat.S_IMODE(status.st_mode)
+            old = status
         # The file that a symbolic link leads to is replaced, not the link.
         target = os.path.realpath(name)
         try:
-            temporary, output = CLI.temporary_file(os.path.dirname(target))
+            temporary, output = CLI.temporary_file(os.path.dirname(target), old is not None)
         except (PermissionError, FileNotFoundError):
             # /dev/fd, where /dev/stdout can lead, has files but takes none.
-            if mode is None:
+            if old is None:
                 raise
             return CLI.overwrite_file(name, data)
         try:
             with output:
                 # Before there is anything in it that others may not read.
-                if mode is not None:
-                    os.chmod(temporary, mode)
-                output.write(data)
-                output.flush()
-                os.fsync(output.fileno())
-            os.replace(temporary, target)
+                same = old is None or CLI.take_over(temporary, output, old)
+                if same:
+                    output.write(data)
+                    output.flush()
+                    os.fsync(output.fileno())
+            if same:
+                os.replace(temporary, target)
+                return
         except BaseException:
             os.remove(temporary)
             raise
+        os.remove(temporary)
+        CLI.overwrite_file(name, data)
+
+    @staticmethod
+    def take_over(name: str, file: BinaryIO, old: os.stat_result) -> bool:
+        """Gives a new file the owner, the group and the permissions of an old
+        one; False if that is not possible."""
+        mode = stat.S_IMODE(old.st_mode)
+        if not hasattr(os, "fchown"):
+            os.chmod(name, mode)
+            return True
+        new = os.fstat(file.fileno())
+        if (new.st_uid, new.st_gid) != (old.st_uid, old.st_gid):
+            try:
+                os.fchown(file.fileno(), old.st_uid, old.st_gid)
+            except OSError:
+                return False
+        os.fchmod(file.fileno(), mode)
+        return True
 
     @staticmethod
     def overwrite_file(name: str, data: bytes) -> None:
@@ -287,13 +312,14 @@ class CLI:
             file.write(data)
 
     @staticmethod
-    def temporary_file(folder: str) -> Tuple[str, BinaryIO]:
-        """A new file in folder, with the usual permissions."""
+    def temporary_file(folder: str, private: bool) -> Tuple[str, BinaryIO]:
+        """A new file in folder, with the usual permissions or, if it is private, for nobody else."""
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
         number = 0
         while True:
             name = os.path.join(folder, f".rcqr-{os.getpid()}-{number}.tmp")
             try:
-                return name, open(name, "xb")
+                return name, os.fdopen(os.open(name, flags, 0o600 if private else 0o666), "wb")
             except FileExistsError:
                 number += 1
 

@@ -39,6 +39,123 @@ fn every_kernel_is_compiled_with_the_crate() {
     assert!(reading.unwrap().layered());
 }
 
+/// A symbol on a plain area with these sides, its top left corner at (`x`, `y`).
+fn placed(symbol: &Raster, [width, height]: [usize; 2], [x, y]: [usize; 2]) -> Raster {
+    let mut data = symbol.pixel(0, 0).repeat(width * height);
+    for row in 0..symbol.height() {
+        let from = row * symbol.width() * 3;
+        let to = ((y + row) * width + x) * 3;
+        let length = symbol.width() * 3;
+        data[to..to + length].copy_from_slice(&symbol.data()[from..from + length]);
+    }
+    Raster::new(width, height, data).unwrap()
+}
+
+/// Large images are searched in other ways than small ones, and at first not in every row.
+#[test]
+fn symbols_of_any_size_are_found_in_large_images() {
+    share();
+    let text = "https://nercone.dev/";
+    for palette in [RCQR1Palette::DARK, RCQR1Palette::LIGHT] {
+        let options = RCQR1Options {
+            palette,
+            ..RCQR1Options::default()
+        };
+        let symbol = RCQR1::from_text_with(text, &options).unwrap();
+        // Lengths of images that are, and that are not, multiples of a word.
+        for (side, module, place) in [
+            ([2600, 1900], 2, [2441, 1777]),
+            ([2601, 1901], 2, [3, 5]),
+            ([1201, 1003], 30, [77, 11]),
+            ([5003, 1201], 3, [4871, 600]),
+        ] {
+            let raster = placed(&symbol.to_raster(module, 4).unwrap(), side, place);
+            let reading = RCQR1::read(&raster).unwrap();
+            assert_eq!(reading.text().unwrap(), text, "{side:?} {module}");
+            assert!(reading.layered());
+            let [first, ..] = reading.location().unwrap().corners().unwrap();
+            let expected = place.map(|place| (place + 4 * module) as f64);
+            let distance = (first.0 - expected[0]).hypot(first.1 - expected[1]);
+            assert!(
+                distance < module as f64 / 2.0,
+                "{side:?} {module} {first:?}"
+            );
+        }
+    }
+}
+
+/// The luma of Rec. 601 of pixels over white, whatever their format, and wherever they are in
+/// images that are too large to be computed at once.
+#[test]
+fn luma_of_every_format() {
+    share();
+    let formats = [
+        PixelFormat::Gray,
+        PixelFormat::GrayAlpha,
+        PixelFormat::RGB,
+        PixelFormat::RGBA,
+        PixelFormat::RGBX,
+        PixelFormat::BGRA,
+        PixelFormat::BGRX,
+    ];
+    for format in formats {
+        for (width, height) in [(1, 1), (5, 3), (1031, 1021)] {
+            let stride = width * format.samples() + 3;
+            let mut state = 1u32;
+            let data: Vec<u8> = (0..stride * height)
+                .map(|_| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (state >> 24) as u8
+                })
+                .collect();
+            let raster = Raster::from_pixels(width, height, stride, format, &data).unwrap();
+            let luma = raster.to_luma().unwrap();
+            for y in 0..height {
+                for (x, &value) in luma.row(y).iter().enumerate() {
+                    let first = y * stride + x * format.samples();
+                    let pixel = &data[first..first + format.samples()];
+                    let (color, alpha) = match (format, pixel) {
+                        (PixelFormat::Gray, &[v]) => ([v; 3], 255),
+                        (PixelFormat::GrayAlpha, &[v, a]) => ([v; 3], a),
+                        (PixelFormat::RGB, &[r, g, b]) => ([r, g, b], 255),
+                        (PixelFormat::RGBA, &[r, g, b, a]) => ([r, g, b], a),
+                        (PixelFormat::RGBX, &[r, g, b, _]) => ([r, g, b], 255),
+                        (PixelFormat::BGRA, &[b, g, r, a]) => ([r, g, b], a),
+                        (PixelFormat::BGRX, &[b, g, r, _]) => ([r, g, b], 255),
+                        _ => unreachable!(),
+                    };
+                    let over_white = |v: u8| {
+                        let share = f64::from(alpha) / 255.0;
+                        (f64::from(v) * share + 255.0 * (1.0 - share)).round()
+                    };
+                    let [r, g, b] = color.map(over_white);
+                    assert_eq!(raster.pixel(x, y).map(f64::from), [r, g, b], "{format:?}");
+                    // In thousandths, so that nothing is rounded but the result.
+                    let expected = ((299.0 * r + 587.0 * g + 114.0 * b + 500.0) / 1000.0).floor();
+                    assert_eq!(f64::from(value), expected, "{format:?} {x} {y}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn images_are_the_same_in_every_format() {
+    share();
+    let (r, g, b) = (10, 200, 77);
+    let plain = Raster::new(2, 1, vec![r, g, b, b, r, g]).unwrap();
+    for (format, data) in [
+        (PixelFormat::RGBX, [r, g, b, 9, b, r, g, 9]),
+        (PixelFormat::BGRA, [b, g, r, 255, g, r, b, 255]),
+    ] {
+        let raster = Raster::from_pixels(2, 1, 8, format, &data).unwrap();
+        assert_eq!(raster, plain);
+        assert_eq!(raster.to_png(), plain.to_png());
+    }
+    let other = Raster::from_pixels(2, 1, 8, PixelFormat::BGRX, &[0; 8]).unwrap();
+    assert_ne!(other, plain);
+}
+
 #[test]
 fn pixels_of_every_format() {
     share();
@@ -120,6 +237,12 @@ fn nothing_is_no_failure_of_the_device() {
         Raster::from_grid(&none, 1, 0, [0; 3]),
         Err(Error::ImageData)
     );
+    // A margin around nothing, whatever size nothing has.
+    for side in [1, usize::MAX / 5, 1 << (usize::BITS - 1)] {
+        let raster = Raster::from_grid(&none, side, 1, [7; 3]).unwrap();
+        assert_eq!((raster.width(), raster.height()), (2, 2));
+        assert_eq!(raster.data(), [7; 12]);
+    }
     assert_eq!(
         QRCode::penalty(&Grid::new(0, false)),
         Err(Error::SymbolSize)

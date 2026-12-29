@@ -58,7 +58,7 @@ def test_palettes() -> None:
                     color = [(c + v) / 2 for c, v in zip(color, palette.layers[i])]
             assert all(abs(a - b) <= 0.5 for a, b in zip(palette.color(layers), color))
         ratios = palette.ratios()
-        assert ratios[0] == 0 and all(0 < ratio < 1 for ratio in ratios[1:])
+        assert ratios[0] == 0 and all(0 < ratio <= 2 / 3 for ratio in ratios[1:])
     assert [round(max(p.ratios()), 3) for p in PALETTES] == [0.325, 0.316, 0.518]
     assert [p.compatible for p in PALETTES] == [True, True, False]
     assert RCQR1.from_text("a").palette == RCQR1Palette.DARK
@@ -350,6 +350,20 @@ def test_images_that_show_no_symbol_are_refused_soon() -> None:
         RCQR1.read(Raster(width, 40, b"".join(b"\0\0\0" if dark else b"\xff\xff\xff" for row in rows for dark in row)))
     # It took minutes when the search grew with the distance.
     assert time.perf_counter() - start < 20
+
+def test_small_symbols_are_found_in_large_images() -> None:
+    # At first, not every row of such an image is searched.
+    symbol = RCQR1.from_text("https://nercone.dev/").to_raster(2, 4)
+    width, height, x, y = 901, 1301, 700, 1111
+    rows = [bytearray(symbol.data[:3] * width) for _ in range(height)]
+    for i in range(symbol.height):
+        start = i * symbol.width * 3
+        rows[y + i][x * 3:(x + symbol.width) * 3] = symbol.data[start:start + symbol.width * 3]
+    reading = RCQR1.read(Raster(width, height, b"".join(rows)))
+    assert reading.text == "https://nercone.dev/" and reading.layered
+    assert reading.location is not None
+    corner = reading.location.corners()[0]
+    assert math.hypot(corner[0] - x - 8, corner[1] - y - 8) < 1
 
 def test_readings_tell_where_the_symbol_is() -> None:
     symbol = RCQR1.from_text("https://nercone.dev/")

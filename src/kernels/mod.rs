@@ -9,15 +9,15 @@
 //! `Language::precise`, as a processor may round both at once otherwise: so every
 //! device with `f64` gives the results of the Python implementation.
 
+mod luma;
 mod qrcode;
 mod qrlocator;
-mod raster;
 mod rcqr1;
 mod reedsolomon;
 
+pub use luma::LumaKernels;
 pub use qrcode::QRCodeKernels;
 pub use qrlocator::QRLocatorKernels;
-pub use raster::RasterKernels;
 pub use rcqr1::RCQR1Kernels;
 pub use reedsolomon::ReedSolomonKernels;
 
@@ -30,7 +30,7 @@ impl Kernels {
     /// Uses every kernel once, so that the build script finds it.
     #[allow(dead_code)] // Only the build script calls it.
     pub fn rehearse(device: &Device) -> Result<()> {
-        RasterKernels::rehearse(device)?;
+        LumaKernels::rehearse(device)?;
         ReedSolomonKernels::rehearse(device)?;
         QRCodeKernels::rehearse(device)?;
         RCQR1Kernels::rehearse(device)?;

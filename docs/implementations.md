@@ -33,7 +33,7 @@ rcqr inspect  [-s VERSION] [FILE ...]
 `generate` makes a symbol for TEXT. If TEXT is omitted or `-`, it is read from standard input as UTF-8, without its last line break. Options of every version:
 
 - `-f`, `--format`: `svg` or `png` (default: `png` if the output file ends in `.png`, otherwise `svg`).
-- `-o`, `--output`: the file to write (default: standard output). An existing file is replaced as a whole and keeps its permissions; if writing fails, it stays as it was. In a folder without write permission, it is overwritten in place instead.
+- `-o`, `--output`: the file to write (default: standard output). An existing file is replaced as a whole and keeps its owner, group and permissions; if writing fails, it stays as it was. Access control lists and other names of the file (hard links) do not go over to the new one. In a folder without write permission, or if the new file could not get the owner and group of the old one, it is overwritten in place instead.
 - `-e`, `--error-correction`: error correction level of the QR code (default `M`).
 - `--qr-version`: QR code version, 1 to 40 (default: the smallest that fits).
 - `-q`, `--quiet-zone`: width of the margin in modules (default 4).
@@ -101,7 +101,7 @@ The QR code implementation (`QRCode`, `QRSegment`, `QRLocator` in `helpers`) and
 
 ### The device that computes (Rust)
 
-The Rust implementation computes with [Mibri](https://github.com/nercone-dev/mibri), on up to four threads of the processor. That is the fastest device for images of any size that was measured ([.docs/design.md](../.docs/design.md#computing-with-mibri)). To use a GPU all the same, set the environment variable `MIBRI_BACKEND` to `metal`, `vulkan`, `cuda` or `hip`, or choose a device before anything else is done with the library. The program needs the crate `mibri`, too, in the version that `rcqr` uses:
+The Rust implementation computes with [Mibri](https://github.com/nercone-dev/mibri), on up to two threads of the processor. That is the fastest device for images of any size that was measured ([.docs/design.md](../.docs/design.md#computing-with-mibri)). To use a GPU all the same, set the environment variable `MIBRI_BACKEND` to `metal`, `vulkan`, `cuda` or `hip`, or choose a device before anything else is done with the library. The program needs the crate `mibri`, too, in the major version that `rcqr` uses (2):
 
 ```rust
 use mibri::BackendKind;
@@ -110,7 +110,7 @@ use rcqr::helpers::Processor;
 Processor::open(BackendKind::Metal)?.share().ok();
 ```
 
-`Processor::options` has the options for a device of your own, such as one with a single thread for a server that reads many images at once. The features `metal`, `vulkan`, `cuda` and `hip` bring the backends for GPUs, and are on by default; none needs anything installed to build. Leave them out with `default-features = false`.
+`Processor::options` has the options for a device of your own, such as one with a single thread for a server that reads many images at once, or one with more threads where only the time for a single image counts. The features `metal`, `vulkan`, `cuda` and `hip` bring the backends for GPUs, and are on by default; none needs anything installed to build. Leave them out with `default-features = false`.
 
 If the device fails or has too little memory, functions return `Error::Device` or `Error::OutOfMemory`, and `Error::Backend` if `MIBRI_BACKEND` has another value. A GPU that computes only with `f32`, as Apple's do, can give another result than the processor for an image that can barely be read.
 
@@ -137,7 +137,7 @@ opt-level = 2
 - Rotation, mirroring and moderate perspective are corrected. Curved surfaces are not.
 - The colors are measured once for the whole symbol. If the color of the light changes strongly across it, the layers may not be usable, and the front alone is read.
 - `Raster.from_png` refuses images of more than 2^26 pixels before decompressing them. The limit can be changed (`max_pixels`, `from_png_within`).
-- The time grows with the number of pixels, and with the number of patterns that look like a symbol but cannot be read. Python takes up to about a second per megapixel for an ordinary image, but about ten seconds for a large, badly damaged symbol, and up to a minute for the worst images made to be slow that were found, files of a few KB. Rust took 0.1 seconds and up to a second for these. Scale large images down first; 4 pixels per module are enough. Applications that read untrusted images should lower the limit on pixels and set a time limit.
+- The time grows with the number of pixels, and with the number of patterns that look like a symbol but cannot be read. Python takes up to about a second per megapixel for an ordinary image, but about ten seconds for a large, badly damaged symbol, and up to a minute for the worst images made to be slow that were found, files of a few KB. Rust takes well below a second for most of these, and up to about three seconds for 64 megapixels of noise. Scale large images down first; 4 pixels per module are enough. Applications that read untrusted images should lower the limit on pixels and set a time limit.
 
 ## C
 
@@ -157,7 +157,7 @@ On Apple's systems, `-framework Accelerate` takes the place of the last three.
 - `Error` has new variants, and further ones can come (`#[non_exhaustive]`).
 - `RCQRBase::colors` and the new `RCQRReading::location` have to be implemented accordingly.
 - `QRCode::correct` became `correct_all`, for all blocks at once.
-- `QRCode::mask_bit`, `QRLocator::{dark, module_of}`, `ReedSolomon::{divide, evaluate, syndromes, berlekamp_massey}` and `RCQR1References::costs` are gone: kernels do their work.
+- `QRCode::mask_bit`, `QRLocator::{dark, module_of}`, `ReedSolomon::{divide, evaluate, syndromes, berlekamp_massey}` and `RCQR1References::costs` are gone: kernels or private functions do their work.
 
 ## Differences between the implementations
 
@@ -167,7 +167,8 @@ On Apple's systems, `-framework Accelerate` takes the place of the last three.
 - Rust functions that compute return a `Result` where Python has nothing to report, as `colors` and `to_luma`: the device can fail.
 - `Raster::from_pixels`, for pixels with opacity, blue first or with bytes between rows, is in Rust only.
 - Python's argparse accepts abbreviated long options (`--pal`), a repeated option (the last one counts) and a TEXT such as `-5`; Rust refuses them. Put `--` before a TEXT that starts with `-`. An argument that is not UTF-8 gives exit status 1 in Python and 2 in Rust.
-- Both refuse PNG images that violate the format, but not in every case the same ones. Valid images give the same pixels, except that Rust ignores the transparent color of a grayscale image of less than 8 bits if its unused bits are set.
+- Without an open standard input or output (`<&-`, `>&-`), Python reports it. In Rust the first is empty, and what is written to the second is lost, as its standard library puts `/dev/null` in their place.
+- Both refuse PNG images that violate the format, but not in every case the same ones. Pixels whose number the palette does not have are black in Rust, for example, and refused by Python. Valid images give the same pixels, except that Rust ignores the transparent color of a grayscale image of less than 8 bits if its unused bits are set.
 
 ## Tests
 

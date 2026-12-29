@@ -312,9 +312,9 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "mibri"
-version = "1.0.0"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f12bdc076d2a1a2a1935bc265ecf84d700f4ac0d93bcd627b3ea8e41d8501354"
+checksum = "fc7db948f86a134446d2dd3c64d873d5122f9fcd285254b17f9645cd1aec1099"
 dependencies = [
  "ash",
  "block2",
@@ -329,9 +329,9 @@ dependencies = [
 
 [[package]]
 name = "mibri-macros"
-version = "1.0.0"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1827fba6b49f98375f3ed078672fa69b0ddf36d9e33d3bf08f9fb9ae85b0623c"
+checksum = "a032a0642679c6464cf483039f3b0a1a7dec7b3fc444111a009b08e7a0766e9c"
 dependencies = [
  "proc-macro2",
  "quote",

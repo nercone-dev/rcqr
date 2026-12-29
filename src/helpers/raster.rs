@@ -1,11 +1,12 @@
 use std::io::Cursor;
+use std::sync::OnceLock;
 
-use mibri::Buffer;
-use mibri::kernel::UInt3;
+use mibri::algorithm::PixelOrder;
+use mibri::{Fence, MemoryLocation};
 
 use crate::error::Error;
 use crate::helpers::{Grid, Luma, Mirrored, Processor};
-use crate::kernels::RasterKernels;
+use crate::kernels::LumaKernels;
 
 /// Red, green and blue, 0 to 255 each.
 pub type RGB = [u8; 3];
@@ -39,12 +40,27 @@ impl PixelFormat {
     }
 
     /// The places of red, green and blue in a pixel.
-    pub fn order(self) -> [u32; 3] {
+    pub fn order(self) -> [usize; 3] {
         match self {
             PixelFormat::Gray | PixelFormat::GrayAlpha => [0, 0, 0],
             PixelFormat::RGB | PixelFormat::RGBA | PixelFormat::RGBX => [0, 1, 2],
             PixelFormat::BGRA | PixelFormat::BGRX => [2, 1, 0],
         }
+    }
+
+    /// The color of a pixel, blended with white if it is not opaque.
+    ///
+    /// # Panics
+    ///
+    /// If it has fewer than [`Self::samples`].
+    pub fn color(self, pixel: &[u8]) -> RGB {
+        let color = self.order().map(|place| pixel[place]);
+        if !self.has_alpha() {
+            return color;
+        }
+        let alpha = u32::from(pixel[self.samples() - 1]);
+        // Rounded to the nearest; at most 255.
+        color.map(|value| ((u32::from(value) * alpha + 255 * (255 - alpha) + 127) / 255) as u8)
     }
 
     /// Whether the last sample is the opacity.
@@ -57,27 +73,25 @@ impl PixelFormat {
 }
 
 /// An image of 8-bit RGB pixels, row by row from the top left.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub struct Raster {
     width: usize,
     height: usize,
-    data: Mirrored<u8>,
+    format: PixelFormat,
+    /// The pixels in this format, without bytes between rows.
+    source: Vec<u8>,
+    /// The same as RGB, once somebody asks for it.
+    data: OnceLock<Vec<u8>>,
 }
 
 impl Raster {
     pub const MAX_PIXELS: usize = 1 << 26;
     pub const PNG_SIGNATURE: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
+    /// The pixels whose luma is computed at once. No more of them have to be on the device.
+    const BAND: usize = 1 << 19;
 
     pub fn new(width: usize, height: usize, data: Vec<u8>) -> Result<Raster, Error> {
-        let size = width.checked_mul(height).and_then(|n| n.checked_mul(3));
-        if width < 1 || height < 1 || size != Some(data.len()) {
-            return Err(Error::ImageData);
-        }
-        Ok(Raster {
-            width,
-            height,
-            data: Mirrored::new(data),
-        })
+        Self::from_packed(width, height, PixelFormat::RGB, data)
     }
 
     /// The image in pixels of any format, whose rows begin `stride` bytes
@@ -95,36 +109,42 @@ impl Raster {
             .checked_sub(1)
             .and_then(|rows| rows.checked_mul(stride))
             .and_then(|rows| rows.checked_add(row?));
-        let data = match (row, size) {
-            (Some(1..), Some(size)) if row <= Some(stride) => data.get(..size),
-            _ => None,
+        let (Some(row @ 1..), Some(size)) = (row, size) else {
+            return Err(Error::ImageData);
         };
-        // What follows the image is not needed on the device.
+        let data = data.get(..size).filter(|_| row <= stride);
         let data = data.ok_or(Error::ImageData)?;
-        let pixels = width.checked_mul(height).ok_or(Error::ImageTooLarge)?;
-        let length = pixels.checked_mul(3).ok_or(Error::ImageTooLarge)?;
-        // The kernel counts the bytes of both images with 32 bits.
-        Processor::count(length.max(data.len()))?;
-        let processor = Processor::shared()?;
-        let source = processor.upload(data)?;
-        let out = processor.buffer(length)?;
-        let [red, green, blue] = format.order();
-        let kernel = RasterKernels::convert(
-            &source,
-            Processor::count(stride)?,
-            Processor::count(format.samples())?,
-            UInt3::new(red, green, blue),
-            format.has_alpha(),
-            &out,
-        );
-        processor.run(
-            kernel,
-            [Processor::count(width)?, Processor::count(height)?],
-        )?;
+        let source = if row == stride {
+            data.to_vec()
+        } else {
+            let mut source = Vec::with_capacity(row * height);
+            for line in data.chunks(stride) {
+                source.extend_from_slice(&line[..row]);
+            }
+            source
+        };
+        Self::from_packed(width, height, format, source)
+    }
+
+    /// The image in pixels of any format without bytes between rows.
+    fn from_packed(
+        width: usize,
+        height: usize,
+        format: PixelFormat,
+        source: Vec<u8>,
+    ) -> Result<Raster, Error> {
+        let size = width
+            .checked_mul(height)
+            .and_then(|n| n.checked_mul(format.samples()));
+        if width < 1 || height < 1 || size != Some(source.len()) {
+            return Err(Error::ImageData);
+        }
         Ok(Raster {
             width,
             height,
-            data: Mirrored::from_buffer(out)?,
+            format,
+            source,
+            data: OnceLock::new(),
         })
     }
 
@@ -151,23 +171,23 @@ impl Raster {
         if width < 1 {
             return Err(Error::ImageData);
         }
-        let processor = Processor::shared()?;
-        let mut table = colors.cells().as_flattened().to_vec();
-        table.extend(background);
-        let out = processor.buffer(width * width * 3)?;
-        let kernel = RasterKernels::paint(
-            &processor.upload(&table)?,
-            Processor::count(colors.size())?,
-            Processor::count(side)?,
-            Processor::count(margin)?,
-            &out,
-        );
-        processor.run(kernel, [Processor::count(width)?; 2])?;
-        Ok(Raster {
-            width,
-            height: width,
-            data: Mirrored::from_buffer(out)?,
-        })
+        let mut data = background.repeat(width * width);
+        if colors.size() == 0 {
+            return Self::new(width, width, data);
+        }
+        let inner = &mut data[margin * width * 3..];
+        for (row, lines) in (0..colors.size()).zip(inner.chunks_exact_mut(width * side * 3)) {
+            let (first, others) = lines.split_at_mut(width * 3);
+            let cells = first[margin * 3..].chunks_exact_mut(side * 3);
+            for (cell, color) in cells.zip(colors.row(row)) {
+                cell.as_chunks_mut().0.fill(*color);
+            }
+            // All lines of a cell are the same.
+            for line in others.chunks_exact_mut(width * 3) {
+                line.copy_from_slice(first);
+            }
+        }
+        Self::new(width, width, data)
     }
 
     pub fn width(&self) -> usize {
@@ -178,13 +198,19 @@ impl Raster {
         self.height
     }
 
+    /// The pixels, three bytes each.
     pub fn data(&self) -> &[u8] {
-        &self.data
-    }
-
-    /// The samples on the shared [`Processor`].
-    pub fn buffer(&self) -> Result<&Buffer<u8>, Error> {
-        self.data.buffer()
+        if self.format == PixelFormat::RGB {
+            return &self.source;
+        }
+        self.data.get_or_init(|| {
+            let pixels = self.source.chunks_exact(self.format.samples());
+            let mut data = vec![0; self.width * self.height * 3];
+            for (to, pixel) in data.as_chunks_mut().0.iter_mut().zip(pixels) {
+                *to = self.format.color(pixel);
+            }
+            data
+        })
     }
 
     /// # Panics
@@ -192,8 +218,9 @@ impl Raster {
     /// If the pixel is outside the image.
     pub fn pixel(&self, x: usize, y: usize) -> RGB {
         assert!(x < self.width, "pixel is outside the image");
-        let i = (y * self.width + x) * 3;
-        [self.data[i], self.data[i + 1], self.data[i + 2]]
+        let samples = self.format.samples();
+        let first = (y * self.width + x) * samples;
+        self.format.color(&self.source[first..first + samples])
     }
 
     /// Rec. 601 luma of a color, 0 to 255.
@@ -205,15 +232,43 @@ impl Raster {
 
     /// The luma of every pixel.
     pub fn to_luma(&self) -> Result<Luma, Error> {
+        let order = match self.format {
+            // The luma of a gray is that gray.
+            PixelFormat::Gray => {
+                return Ok(Luma::new(self.width, self.height, self.source.clone()));
+            }
+            PixelFormat::GrayAlpha => {
+                let pixels = self.source.chunks_exact(self.format.samples());
+                let data = pixels.map(|pixel| self.format.color(pixel)[0]).collect();
+                return Ok(Luma::new(self.width, self.height, data));
+            }
+            PixelFormat::RGB => PixelOrder::RGB,
+            PixelFormat::RGBA | PixelFormat::RGBX => PixelOrder::RGBA,
+            PixelFormat::BGRA | PixelFormat::BGRX => PixelOrder::BGRA,
+        };
         let processor = Processor::shared()?;
-        let pixels = self.width * self.height;
-        Processor::count(self.data.len())?;
-        let out = processor.buffer(pixels)?;
-        let kernel = RasterKernels::luma(self.buffer()?, &out);
-        processor.run(
-            kernel,
-            Processor::count(pixels)?.div_ceil(RasterKernels::RUN),
-        )?;
+        let samples = self.format.samples();
+        let count = self.width * self.height;
+        let out = processor.buffer::<u8>(count)?;
+        let band = count.min(Self::BAND);
+        let device = processor.device();
+        let pixels = device.buffer_in::<u8>(band * samples, MemoryLocation::HostWrite)?;
+        let mut before: Option<Fence> = None;
+        for (number, source) in self.source.chunks(band * samples).enumerate() {
+            // The memory of the band before can be written again once its work is done.
+            if let Some(fence) = before.take() {
+                fence.wait()?;
+            }
+            pixels.write(source)?;
+            let first = number * band;
+            before = Some(LumaKernels::run(
+                device,
+                order,
+                self.format.has_alpha(),
+                &pixels.slice(..source.len()),
+                &out.slice(first..first + source.len() / samples),
+            )?);
+        }
         let data = Mirrored::from_buffer(out)?;
         Ok(Luma::from_mirrored(self.width, self.height, data))
     }
@@ -231,7 +286,7 @@ impl Raster {
         encoder
             .write_header()
             .and_then(|mut writer| {
-                writer.write_image_data(&self.data)?;
+                writer.write_image_data(self.data())?;
                 writer.finish()
             })
             .map_err(|_| Error::ImageTooLarge)?;
@@ -291,13 +346,22 @@ impl Raster {
         reader.finish().map_err(|_| Error::InvalidPNG)?;
         samples.truncate(info.buffer_size());
         let format = match info.color_type {
-            png::ColorType::Rgb => return Raster::new(width, height, samples),
+            png::ColorType::Rgb => PixelFormat::RGB,
             png::ColorType::Grayscale => PixelFormat::Gray,
             png::ColorType::GrayscaleAlpha => PixelFormat::GrayAlpha,
             png::ColorType::Rgba => PixelFormat::RGBA,
             // EXPAND turns indexed pixels into RGB or RGBA.
             png::ColorType::Indexed => return Err(Error::InvalidPNG),
         };
-        Raster::from_pixels(width, height, width * format.samples(), format, &samples)
+        Raster::from_packed(width, height, format, samples)
     }
 }
+
+/// Whether the pixels are the same, whatever format they came in.
+impl PartialEq for Raster {
+    fn eq(&self, other: &Raster) -> bool {
+        (self.width, self.height) == (other.width, other.height) && self.data() == other.data()
+    }
+}
+
+impl Eq for Raster {}

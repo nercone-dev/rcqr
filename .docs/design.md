@@ -104,14 +104,14 @@ The path of a layer used to have one rectangle per horizontal run of modules. In
 
 ## Computing with Mibri
 
-The Rust implementation does everything that treats many pixels, modules, candidates or blocks alike in kernels of [Mibri](https://github.com/nercone-dev/mibri) (`src/kernels`). `Processor` holds the device.
+The Rust implementation does what treats many pixels, modules, candidates or blocks alike in kernels of [Mibri](https://github.com/nercone-dev/mibri) 2 (`src/kernels`). `Processor` holds the device.
 
 ### What runs in kernels
 
 | Kernels | Work |
 |---|---|
-| `RasterKernels` | Luma, conversion of pixel formats, drawing cells |
-| `QRLocatorKernels` | Limits between dark and light, the search along lines, comparing patterns at many places, the fourth corner, refinement, colors of modules, separation of small modules |
+| `LumaKernels` | Brightness of pixels in the order in which they came (`Luma` of Mibri) |
+| `QRLocatorKernels` | Limits between dark and light, runs of dark and light pixels (with `RunLength` of Mibri) and their proportions, comparing patterns at many places, the fourth corner, refinement, the pixels under modules, separation of small modules |
 | `QRCodeKernels` | Drawing with each mask, penalties, collecting codewords |
 | `ReedSolomonKernels` | Check symbols, and every attempt of the error correction |
 | `RCQR1Kernels` | Colors of modules, noise, reconciliation |
@@ -121,40 +121,72 @@ These stay on the host:
 - PNG, SVG, segments and text: each byte depends on those before it.
 - Merging finder patterns, choosing triples, walking along single lines from a finder pattern, and the search steps of the refinement: a few dozen steps, each of which needs the result of the one before.
 - The BCH codes (32 or 64 codewords), and medians of a few hundred values: they take less time than a dispatch.
+- Pixel formats, and drawing cells. An image keeps the pixels as they came, and they become RGB only if somebody asks for all of them. Kernels did this before, for which each image went to the device and back.
+
+### Finder patterns are found by their runs
+
+A search for finder patterns has four steps:
+
+1. `darken` tells for each pixel of the lines that are searched whether it is dark.
+2. `RunLength::encode` finds where runs of dark and light pixels begin.
+3. `proportions` tells of which five runs the lengths can be 1:1:3:1:1, in whole pixels and with some room, as the edges lie between pixels.
+4. The host places the edges exactly, and looks along the column and the row (`QRLocator::finder`).
+
+- One kernel did all of this before, with an invocation for each row that went from pixel to pixel. Mibri 2 computes several rows side by side then, each of which waits for the others at every edge, and that took three times as long.
+- The first three steps only know whole numbers, so every device finds the same.
+- The fourth step was a kernel, too. Mibri gave each candidate a lane of a vector, although each goes another way. One after another they take 37 ns instead of 240 (Apple M5), and mostly there are some hundreds. In images that are made to be slow there are millions, for which one thread takes up to four times as long as four did; the time of the processor is about the same.
+- `proportions` writes a byte for each run, which the host then goes through. Collecting those that fit with an atomic counter took longer, most of all where many do, and gave them in any order, so that they had to be sorted.
+- If the lines that are searched first show fewer than three finder patterns, only the rows between them are searched afterwards.
+- Lines are searched up to a million pixels at a time, and the host looks through 16,384 runs at a time, always with the same memory. With new memory for each number of runs, the system kept what was given back, and a program that read noise again and again held 600 MB.
+
+### Nothing is computed before it is needed
+
+Most of the time went to places that nobody asked for. None of this changes which places are tried, or in which order:
+
+- The size of a symbol is estimated, and those next to it are tried, too. If all modules of the timing patterns are right for one size, no other can come before it, so the others wait until that one cannot be read. This more than halved the time for small images.
+- Refined places are only computed one by one, when they are tried.
+- Places for the fourth corner are given up as soon as they cannot be better than the best one so far. Those near the middle come first, as they are mostly the best. The same holds for alignment patterns, whose places are looked at in rings.
+- The 16 moves of a round of the refinement are tried together. Each has to start from the best place so far, so those after a better one are tried again from there. Mostly there is none.
 
 ### The processor is the default device
 
-Measured on an Apple M5, median time to read an image, and in parentheses the time that the processor's cores spent on it together:
+Measured on an Apple M5, time to read an image, and in parentheses the time that the processor's cores spent on it together. (The least of three rounds in turns, as other programs were running. The version with Mibri 1 used four threads.)
 
-| Image | Before Mibri | Mibri on the processor | Mibri on Metal |
+| Image | With Mibri 1 | Processor | Metal |
 |---|---:|---:|---:|
-| 264 x 264 | 1.5 ms (1.5) | 0.6 ms (2.6) | 12 ms (2.3) |
-| 1920 x 1080 | 5.3 ms (5.4) | 2.2 ms (4.9) | 17 ms (3.0) |
-| 1920 x 1080 without a symbol | 14.4 ms (14.4) | 5.4 ms (15.7) | 38 ms (3.2) |
-| 4000 x 3000 | 18.7 ms (18.6) | 7.8 ms (23.4) | 24 ms (6.0) |
+| 264 x 264 | 0.7 ms (0.9) | 0.3 ms (0.3) | 2.7 ms (2.1) |
+| 1920 x 1080 | 2.8 ms (8.7) | 1.2 ms (2.5) | 7.6 ms (4.4) |
+| 1920 x 1080, four bytes per pixel, as from a camera | 4.6 ms (15.6) | 1.3 ms (2.4) | 9.3 ms (5.6) |
+| The same without a symbol | 7.3 ms (22.0) | 2.5 ms (4.2) | 16 ms (6.5) |
+| 4000 x 3000 | 9.4 ms (33.0) | 5.2 ms (9.2) | 28 ms (11) |
+| Version 40 with 4 pixels per module | 3.6 ms (8.1) | 3.6 ms (5.4) | 16 ms (6.2) |
 
 Reading takes some dozens of small steps whose results decide what comes next. A step costs 2 microseconds on the processor, and 0.25 ms or more on a GPU. Opening the GPU and compiling the first kernels takes another 0.1 to 0.5 seconds. So the processor is the default for every size of image, and a GPU is for those who choose it (`Processor::share`, `MIBRI_BACKEND`), as it leaves the processor free. Choosing by the size of the image was considered, but there was no size at which the GPU was faster.
 
-At most 4 threads are used (`Processor::MAX_THREADS`). With 10, large images were not read sooner, but took half as much more of the processor's time, which costs battery, and slows down programs that read several images at once.
+At most 2 threads are used (`Processor::MAX_THREADS`). With 4, no image was read noticeably sooner, but most took 1.5 to 2 times as much of the processor's time, as threads that wait for the next small step keep looking for it. That costs battery, and slows down programs that read several images at once. With 1, the time of the processor is the least, and reading takes up to 1.7 times as long.
 
 ### Results are the same as before
 
 - Where the device has `f64`, kernels use it, and `Language::precise` keeps products and sums apart, so each number is that of the Python implementation. A product and a sum outside of it are rounded once on processors that can (all with AArch64), and twice on others. One such place decided differently for a finder pattern exactly at the limit, which only `tests/processor.rs` shows now: comparing both versions on one processor had not found it.
-- Sums of floating-point numbers whose order matters are added on the host, or in the order of the Python implementation.
-- The version before Mibri and this one gave the same result for each of about 4,000 random images: text, layers, measured colors, corrected and restored modules, and errors. (Clean, damaged, turned, with perspective, with small modules, with a covered corner, ordinary QR codes and noise.)
-- Metal has no `f64`. With `f32` all tests pass, but the last bits differ, so an image at the edge of what can be read may be read on one device and not on the other.
+- Sums of floating-point numbers whose order matters are added on the host, or in the order of the Python implementation. `Language::any_order`, with which Mibri adds up faster, is not used for that reason.
+- The version with Mibri 1 and this one gave the same result for each of 3,000 random images: text, layers, measured colors, corrected and restored modules, places to the last bit, and errors. (Clean, damaged, turned, with perspective, with small modules, with a covered corner, ordinary QR codes and noise.) So did the Python implementation before and after the same changes, for 240 of them. Python and Rust differ in the last bits of some places.
+- Metal has no `f64`. With `f32` all tests pass, but the last bits differ (also of sums, as in `contrasts`), so an image at the edge of what can be read may be read on one device and not on the other.
 
 ### Kernels are compiled with the crate
 
 iOS lets no program make code. There, kernels that are not compiled ahead are interpreted, up to a hundred times slower. `build.rs` therefore compiles all of them, and `tests/processor.rs` fails if one is missing. Mibri's JIT, which would bring Cranelift, is left out.
 
+Algorithms of Mibri have other kernels for other sizes, so the build script has to rehearse them with the sizes that are used. Rehearsed with a few bytes only, `RunLength::encode` was interpreted for real images and took 40 times as long, with the same results: only a test that allows no other engine notices that.
+
 The code of the kernels is a part of the crate, so it needs optimization in debug builds, too (`[profile.dev]` in `Cargo.toml`). A crate of its own for the kernels would keep the rest easier to debug, but would have to be published along with this one for no other use.
 
-### Kernels whose loops differ run one invocation at a time
+### Writing kernels for Mibri 2
 
-`agreeing`, `uniformity` and `scan` have workgroups of one invocation. Their loops end early for most candidates; with eight candidates in step, each waits for the longest one. This made finding the place of a small symbol three times as fast.
-
-`luma` and `scan` go through runs of pixels in a loop of their own, whose indices are checked once before it. With one invocation, or one check, per pixel, they took twice to three times as much of the processor's time, more than the code before Mibri. That did not show in the time a read took, as several threads hid it: measure both.
+- Most kernels got faster by themselves. To see where one is slow, measure it alone, with the numbers that a real image has.
+- Kernels are free of `unsafe`. Mibri 2 asks before a loop whether its indices fit, so `Language::unchecked` gains nothing any more.
+- A kernel is fastest if it does the same for each invocation and writes one number for it. What goes another way for each candidate may be better off on the host.
+- Values that are the same for a whole image and decide what is computed (`inverted` in `darken`) are `#[constant]`.
+- Reusing buffers matters: the system clears new memory, which took a tenth of the time of a search.
 
 ### One processor for the whole library
 

@@ -310,7 +310,8 @@ impl CLI {
     /// Writes a file, or replaces it as a whole, so that the old one is left
     /// as it was if that fails.
     ///
-    /// Only in a folder without write permission is it overwritten in place.
+    /// It is only overwritten in place in a folder without write permission,
+    /// or if the new one could not belong to the same owner and group.
     pub fn write_file(path: &Path, data: &[u8]) -> io::Result<()> {
         let old = match fs::metadata(path) {
             // A device or a pipe has no content that could be lost.
@@ -334,7 +335,7 @@ impl CLI {
             Some(folder) if !folder.as_os_str().is_empty() => folder,
             _ => Path::new("."),
         };
-        let (temporary, mut file) = match Self::temporary_file(folder) {
+        let (temporary, mut file) = match Self::temporary_file(folder, old.is_some()) {
             Ok(result) => result,
             // /dev/fd, where /dev/stdout can lead, has files but takes none.
             Err(e)
@@ -349,11 +350,14 @@ impl CLI {
             Err(e) => return Err(e),
         };
         // The permissions come before there is anything in it that others may not read.
-        let written = match &old {
-            Some(metadata) => fs::set_permissions(&temporary, metadata.permissions()),
-            None => Ok(()),
-        };
-        let written = written
+        if let Some(metadata) = &old
+            && Self::take_over(&file, metadata).is_err()
+        {
+            drop(file);
+            fs::remove_file(&temporary)?;
+            return fs::write(path, data);
+        }
+        let written = Ok(())
             .and_then(|()| file.write_all(data))
             .and_then(|()| file.sync_all());
         // Some systems do not rename a file that is open.
@@ -366,12 +370,35 @@ impl CLI {
         result
     }
 
-    /// A new file in `folder`, with the usual permissions.
-    fn temporary_file(folder: &Path) -> io::Result<(PathBuf, File)> {
+    /// Gives a new file the owner, the group and the permissions of an old one.
+    fn take_over(file: &File, old: &fs::Metadata) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, fchown};
+            let new = file.metadata()?;
+            if (new.uid(), new.gid()) != (old.uid(), old.gid()) {
+                fchown(file, Some(old.uid()), Some(old.gid()))?;
+            }
+        }
+        file.set_permissions(old.permissions())
+    }
+
+    /// A new file in `folder`, with the usual permissions or, if it is
+    /// `private`, for nobody else.
+    fn temporary_file(folder: &Path, private: bool) -> io::Result<(PathBuf, File)> {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if private {
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        }
+        // Elsewhere files take their permissions from the folder.
+        #[cfg(not(unix))]
+        let _ = private;
         let mut number = 0;
         loop {
             let path = folder.join(format!(".rcqr-{}-{number}.tmp", std::process::id()));
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
+            match options.open(&path) {
                 Ok(file) => return Ok((path, file)),
                 Err(e) if e.kind() == IOErrorKind::AlreadyExists => number += 1,
                 Err(e) => return Err(e),

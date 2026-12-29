@@ -19,8 +19,7 @@ use jni::objects::{JByteArray, JByteBuffer, JObject};
 use jni::sys::jint;
 use jni::{EnvUnowned, errors::ThrowRuntimeExAndDefault, jni_mangle};
 use output::Output;
-use rcqr::helpers::PixelFormat;
-use rcqr::{Error, RCQR, RCQRPalette, Raster};
+use rcqr::{Error, RCQR, RCQRPalette};
 
 /// The colors of a palette of the specification: 0 dark, 1 light, 2 vivid.
 #[jni_mangle("dev.nercone.rcqr.core.RCQRNative")]
@@ -140,7 +139,7 @@ pub fn read<'local>(
         // SAFETY: the buffer has so many bytes, lives as long as this call, and the
         // Kotlin side does not write to it meanwhile.
         let data = unsafe { std::slice::from_raw_parts(data, length) };
-        let raster = Raster::from_pixels(width, height, stride, PixelFormat::RGBX, data)?;
+        let raster = Input::raster(width, height, stride, data)?;
         Output::reading(env, &raster)
     })
     .resolve::<ThrowRuntimeExAndDefault>()
