@@ -2,11 +2,11 @@ import CoreGraphics
 import Foundation
 import ImageIO
 
-/// An image and the code in it.
+/// An image and all the codes in it.
 nonisolated struct ReadImage: @unchecked Sendable {
     /// Never changed, so threads can share it.
     let image: CGImage
-    let reading: CodeReading
+    let readings: [CodeReading]
 }
 
 /// Reads the code in an image file.
@@ -40,6 +40,6 @@ nonisolated enum ImageSource {
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         else { throw .image }
-        return ReadImage(image: image, reading: try CodeReading(image: image))
+        return ReadImage(image: image, readings: try CodeReading.all(image: image))
     }
 }

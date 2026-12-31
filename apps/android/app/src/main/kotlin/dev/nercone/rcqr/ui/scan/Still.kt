@@ -2,10 +2,12 @@ package dev.nercone.rcqr.ui.scan
 
 import android.graphics.Bitmap
 import android.graphics.Matrix
+import android.graphics.Paint
 import android.graphics.RectF
 import androidx.camera.core.ImageProxy
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -14,6 +16,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
 import java.nio.ByteBuffer
 
@@ -57,7 +62,7 @@ class Still(
         fun around(image: Bitmap, outline: Outline, orientation: Orientation): Still {
             val (xs: List<Float>, ys: List<Float>) =
                 outline.corners.withIndex().partition { it.index % 2 == 0 }.let { (x, y) -> x.map { it.value } to y.map { it.value } }
-            val margin: Float = maxOf(xs.max() - xs.min(), ys.max() - ys.min())
+            val margin: Float = maxOf(xs.max() - xs.min(), ys.max() - ys.min()) * if (xs.size > 4) 0.1f else 1f
             val left: Int = (xs.min() - margin).toInt().coerceIn(0, image.width - 1)
             val top: Int = (ys.min() - margin).toInt().coerceIn(0, image.height - 1)
             val width: Int = (xs.max() + margin).toInt().coerceIn(left + 1, image.width) - left
@@ -81,26 +86,67 @@ class Still(
 
 /** A still where the picture of the camera was, or above the result, if all of it is to be seen. */
 @Composable
-fun StillView(still: Still, modifier: Modifier = Modifier) {
+fun StillView(still: Still, selected: Int?, modifier: Modifier = Modifier) {
     val image = remember(still) { still.bitmap.asImageBitmap() }
     val color: Color = MaterialTheme.colorScheme.primary
-    Canvas(modifier.fillMaxSize()) {
+    val groups = remember(still) {
+        val corners = still.outline.corners
+        List(corners.size / 2) { Offset(corners[it * 2], corners[it * 2 + 1]) }.chunked(4)
+    }
+    val multiple = groups.size > 1
+    // Crop in the coordinates of the original bitmap, before rotation or mirroring.
+    val area = remember(still, selected) {
+        val whole = RectF(0f, 0f, image.width.toFloat(), image.height.toFloat())
+        if (multiple && selected != null) {
+            val points = groups[selected]
+            val crop = RectF(points.minOf { it.x }, points.minOf { it.y }, points.maxOf { it.x }, points.maxOf { it.y })
+            val margin = maxOf(crop.width(), crop.height()) * 0.18f
+            crop.inset(-margin, -margin)
+            if (crop.intersect(whole)) crop else whole
+        } else {
+            whole
+        }
+    }
+    val badge = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER } }
+    val onColor = MaterialTheme.colorScheme.onPrimary
+    Canvas(if (multiple) modifier.fillMaxSize().statusBarsPadding() else modifier.fillMaxSize()) {
         val isTurned: Boolean = still.rotation % 180 != 0
-        val width: Float = (if (isTurned) image.height else image.width).toFloat()
-        val height: Float = (if (isTurned) image.width else image.height).toFloat()
+        val width: Float = if (isTurned) area.height() else area.width()
+        val height: Float = if (isTurned) area.width() else area.height()
         // The result covers about the lower half of high windows.
-        val room: Float = if (still.isWhole && size.height > size.width) size.height * 0.6f else size.height
+        val room: Float = when {
+            multiple -> size.height * if (selected == null) 0.43f else 0.5f
+            still.isWhole && size.height > size.width -> size.height * 0.6f
+            else -> size.height
+        }
         val (across: Float, down: Float) = size.width / width to room / height
-        val scale: Float = if (still.isWhole) minOf(across, down) else maxOf(across, down)
+        val scale: Float = if (still.isWhole || multiple) minOf(across, down) else maxOf(across, down)
         withTransform({
             translate(center.x, room / 2f)
             scale(if (still.isMirrored) -scale else scale, scale, Offset.Zero)
             rotate(still.rotation.toFloat(), Offset.Zero)
-            translate(-image.width / 2f, -image.height / 2f)
+            translate(-area.centerX(), -area.centerY())
+            clipRect(area.left, area.top, area.right, area.bottom)
         }) {
             drawImage(image)
-            val corners: FloatArray = still.outline.corners
-            drawOutline(List(corners.size / 2) { Offset(corners[it * 2], corners[it * 2 + 1]) }, color, 1f, scale)
+            groups.forEachIndexed { index, points ->
+                if (selected != null && index != selected) return@forEachIndexed
+                drawOutline(points, color, 1f, scale)
+                if (multiple && selected == null) {
+                    val at = points.reduce(Offset::plus) / 4f
+                    // Undo the rotation and reflection for the number only.
+                    withTransform({
+                        rotate(-still.rotation.toFloat(), at)
+                        scale(if (still.isMirrored) -1f / scale else 1f / scale, 1f / scale, at)
+                    }) {
+                        drawCircle(color, 16.dp.toPx(), at)
+                        badge.textSize = 17.dp.toPx()
+                        badge.color = onColor.toArgb()
+                        val baseline = at.y - (badge.descent() + badge.ascent()) / 2
+                        drawContext.canvas.nativeCanvas.drawText((index + 1).toString(), at.x, baseline, badge)
+                    }
+                }
+            }
         }
     }
 }

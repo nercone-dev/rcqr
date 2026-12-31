@@ -24,8 +24,8 @@ Every version implements a common interface, `RCQRBase` (an abstract base class 
 ```
 rcqr generate [-s VERSION] [-f svg|png] [-o FILE] [-e L|M|Q|H] [--qr-version NUMBER]
               [-q MODULES] [-m PIXELS] [VERSION OPTIONS] [TEXT]
-rcqr read     [-s VERSION] [FILE ...]
-rcqr inspect  [-s VERSION] [FILE ...]
+rcqr read     [-s VERSION] [--all] [FILE ...]
+rcqr inspect  [-s VERSION] [--all] [FILE ...]
 ```
 
 `g`, `r` and `i` are short for `generate`, `read` and `inspect`. `-s`/`--spec` selects the specification version; the default is the latest. Exit status: 0 on success, 1 if any operation failed, 2 for a malformed command line.
@@ -58,6 +58,7 @@ Restored:    0 of 625 modules
 Text:        https://nercone.dev/
 ```
 
+- By default both commands stop after the first successful reading. With `--all`, `read` prints each text followed by a line break and `inspect` separates reports with a blank line. An image with no readable code still gives exit status 1. If a code contains unsupported text, `read --all` reports the error and continues with the other codes.
 - Both read ordinary QR codes too; `inspect` then prints `Layers: not read`. A damaged RCQR whose layers could not be used is shown the same way. Under strongly uneven light, an ordinary QR code may be shown with `Layers: read`; its content is still right.
 - `Restored` counts the modules whose own color said something else than the corrected symbol has there. It can be above 0 for an undamaged symbol with the palette `vivid`, whose brightest composite is nearer to the front than to the background.
 - `inspect` prints control characters in the text as `\x1b`, and characters that change the direction or the lines of text as `\u202e`. `read` prints the text as it is; take care with symbols from untrusted sources on a terminal.
@@ -76,6 +77,7 @@ Text:        https://nercone.dev/
 | Draw as pixels | `to_raster(module_size, quiet_zone)` | `to_raster(module_size, quiet_zone)` |
 | Colors of the modules | `colors()` | `colors()` |
 | Read an image | `RCQR1.read(raster)` | `RCQR1::read(&raster)` |
+| Read all codes in an image | `RCQR1.read_all(raster)` | `RCQR1::read_all(&raster)` |
 | Read module colors | `RCQR1.read_colors(colors)` | `RCQR1::read_colors(&colors)` |
 | What was read | `text`, `code`, `layered`, `restored`, `location` | `text()`, `code()`, `layered()`, `restored()`, `location()` |
 | Image from pixels | `Raster(width, height, rgb)` | `Raster::new(width, height, rgb)` |
@@ -97,7 +99,9 @@ Python reports input it cannot use (images, colors, text, options) as `ValueErro
 
 The QR code implementation (`QRCode`, `QRSegment`, `QRLocator` in `helpers`) and the codecs it uses know nothing about RCQR and can be used on their own. `QRCode.decode` takes a confidence for each module, for readers with other sources of reliability information.
 
-`location` tells where the symbol is in the image: `corners` gives its four corners in pixels.
+`read_all` returns a list in Python and a `Result<Vec<RCQR1Reading>, Error>` in Rust. The collection is empty if no symbol could be decoded. A symbol found more than once at the same place appears once. Copies at different places appear separately, even with identical contents. Results are grouped into rows from top to bottom and ordered from left to right within each row, in the coordinates of the input pixels.
+
+`location.corners()` gives the four corners in pixels. On a bent surface these describe the outline. The local sampling positions used to decode the interior can differ from the projective map through those corners.
 
 ### The device that computes (Rust)
 
@@ -131,10 +135,10 @@ opt-level = 2
 
 ### Limits of image reading
 
-- One symbol is read per image. If there are several, which one is not defined.
+- `read` returns one symbol in detection order. Use `read_all` for the whole image. The search limits how many finder patterns it combines per pass, so crowded images or many false patterns may hide some symbols.
 - Two of the three finder patterns have to be visible. The third may be covered, even entirely, but the timing patterns beside it may not.
 - Modules should be at least 2 pixels large. In measurements with images shrunk by averaging, all symbols with 1.5 pixels per module or more were read, three quarters of those with 1.2, and hardly any with 1.1. The smaller the modules, the less certain it is that the layers can be read; the front alone is then read.
-- Rotation, mirroring and moderate perspective are corrected. Curved surfaces are not.
+- The reader handles rotation, mirroring and perspective. For curved packaging or folds it can also follow local changes in row and column spacing. This recovery needs all three finder patterns, and the lower right alignment pattern for QR versions above 1. A fold can still hide too much of the code, or compress modules below the resolution of the image.
 - The colors are measured once for the whole symbol. If the color of the light changes strongly across it, the layers may not be usable, and the front alone is read.
 - `Raster.from_png` refuses images of more than 2^26 pixels before decompressing them. The limit can be changed (`max_pixels`, `from_png_within`).
 - The time grows with the number of pixels, and with the number of patterns that look like a symbol but cannot be read. Python takes up to about a second per megapixel for an ordinary image, but about ten seconds for a large, badly damaged symbol, and up to a minute for the worst images made to be slow that were found, files of a few KB. Rust takes well below a second for most of these, and up to about three seconds for 64 megapixels of noise. Scale large images down first; 4 pixels per module are enough. Applications that read untrusted images should lower the limit on pixels and set a time limit.
@@ -142,6 +146,8 @@ opt-level = 2
 ## C
 
 `crates/rcqr-ffi` is a C interface to the Rust implementation, for programs in C and languages that can call it. [`include/rcqr.h`](../crates/rcqr-ffi/include/rcqr.h) describes every function, and [`tests/ffi.c`](../crates/rcqr-ffi/tests/ffi.c) uses each of them.
+
+`rcqr_read_all` accepts the same pixels as `rcqr_read`. Iterate from zero to `rcqr_readings_count(list) - 1` with `rcqr_readings_get(list, index)`. The list owns these readings. Release it once with `rcqr_readings_free(list)` after use, including when it is empty.
 
 ```
 cargo build --release -p rcqr-ffi

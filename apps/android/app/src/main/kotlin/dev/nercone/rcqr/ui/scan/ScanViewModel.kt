@@ -24,16 +24,12 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
     private val sightings = Sightings()
 
     private val resultState = MutableStateFlow<ScanResult?>(null)
-    private val stillState = MutableStateFlow<Still?>(null)
     private val outlineState = MutableStateFlow<Outline?>(null)
     private val pickingState = MutableStateFlow(false)
     private val readingState = MutableStateFlow(false)
 
     /** The result that is shown. */
     val result: StateFlow<ScanResult?> = resultState.asStateFlow()
-
-    /** The picture that the result is from. */
-    val still: StateFlow<Still?> = stillState.asStateFlow()
 
     /** Where the camera sees a code. */
     val outline: StateFlow<Outline?> = outlineState.asStateFlow()
@@ -79,8 +75,7 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
             outlineState.value = null
         }
         if (frame.still != null && resultState.value == null) {
-            stillState.value = frame.still
-            resultState.value = ScanResult(frame.reading)
+            resultState.value = ScanResult(frame.readings, frame.still)
         }
     }
 
@@ -90,9 +85,8 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun closeResult() {
-        resultState.value?.let { sightings.ignore(it.data) }
+        resultState.value?.readings?.forEach { sightings.ignore(it.data) }
         resultState.value = null
-        stillState.value = null
     }
 
     fun startPicking() {
@@ -126,8 +120,7 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun show(found: Photo?) {
         if (found == null) return end(R.string.scan_not_found)
-        stillState.value = found.still
-        resultState.value = ScanResult(found.reading)
+        resultState.value = ScanResult(found.readings, found.still)
         readingState.value = false
     }
 
@@ -140,7 +133,6 @@ class ScanViewModel(application: Application) : AndroidViewModel(application) {
     fun leave() {
         cancelPhoto()
         resultState.value = null
-        stillState.value = null
         isTorchWanted = false
         sightings.forget()
     }

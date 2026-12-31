@@ -3,9 +3,12 @@ package dev.nercone.rcqr.ui.scan
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -16,7 +19,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
@@ -24,9 +29,11 @@ import androidx.compose.material3.SheetState
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -43,9 +50,12 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import dev.nercone.rcqr.R
+import dev.nercone.rcqr.core.ErrorCorrection
+import dev.nercone.rcqr.core.Reading
 import dev.nercone.rcqr.ui.common.ButtonGrid
 import dev.nercone.rcqr.ui.common.SaveButton
 import dev.nercone.rcqr.ui.common.TonalButton
@@ -58,20 +68,12 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ResultSheet(
-    result: ScanResult,
-    isSaved: (String) -> Boolean,
-    onSave: suspend (String) -> Int?,
+    batch: ScanResult,
+    isSaved: (String, ErrorCorrection) -> Boolean,
+    onSave: suspend (String, ErrorCorrection) -> Int?,
     onUse: (String) -> Unit,
     onClose: () -> Unit,
 ) {
-    val context: Context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    // Notes at the bottom of the screen would be hidden by the sheet.
-    var note: Int? by remember(result) { mutableStateOf(null) }
-    val onCopy: (String) -> Unit = { text ->
-        note = null
-        if (context.copyText(text)) note = R.string.copied
-    }
     val state: SheetState =
         rememberBottomSheetState(SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded))
     ModalBottomSheet(
@@ -83,44 +85,109 @@ fun ResultSheet(
             isAppearanceLightNavigationBars = BottomSheetDefaults.ContainerColor.luminance() > 0.5f,
         ),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Kind(result)
-            val text: String? = result.text
-            when {
-                text == null -> Bytes(result.data, onCopy)
-                text.isEmpty() -> Text(stringResource(R.string.result_empty))
-                else -> Content(
-                    text = text,
-                    isSaved = isSaved(text),
-                    onCopy = onCopy,
-                    onSave = {
-                        note = null
-                        scope.launch { note = onSave(text) ?: R.string.save_done }
-                    },
-                    onUse = { onUse(text) },
-                    onNoBrowser = { note = R.string.result_no_browser },
-                )
+        val index = batch.selected
+        key(index) {
+            if (index == null) {
+                Choices(batch)
+            } else {
+                BackHandler(enabled = batch.readings.size > 1) { batch.select(null) }
+                Details(batch, index, isSaved, onSave, onUse)
             }
-            note?.let {
-                Text(
-                    text = stringResource(it),
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                    color = if (it in GOOD_NEWS) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.labelLarge,
-                )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun Choices(batch: ScanResult) {
+    Column(Modifier.fillMaxWidth().fillMaxHeight(0.5f).verticalScroll(rememberScrollState())) {
+        Text(
+            stringResource(R.string.result_choose, batch.readings.size),
+            style = MaterialTheme.typography.titleLarge,
+            modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp).semantics { heading() },
+        )
+        batch.readings.forEachIndexed { index, reading ->
+            ListItem(
+                onClick = { batch.select(index) },
+                leadingContent = {
+                    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primary) {
+                        Text((index + 1).toString(), modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                    }
+                },
+                supportingContent = {
+                    val preview = reading.text?.let(VisibleText::of) ?: VisibleText.hex(reading.data)
+                    Text(preview.ifEmpty { stringResource(R.string.result_empty) }, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                },
+            ) {
+                Text(stringResource(if (reading.isLayered) R.string.result_rcqr else R.string.result_qr))
             }
         }
     }
 }
 
 @Composable
-private fun Kind(result: ScanResult) {
+private fun Details(
+    batch: ScanResult,
+    index: Int,
+    isSaved: (String, ErrorCorrection) -> Boolean,
+    onSave: suspend (String, ErrorCorrection) -> Int?,
+    onUse: (String) -> Unit,
+) {
+    val result = batch.readings[index]
+    val context: Context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    // Notes at the bottom of the screen would be hidden by the sheet.
+    var note: Int? by remember(result) { mutableStateOf(null) }
+    val onCopy: (String) -> Unit = { text ->
+        note = null
+        if (context.copyText(text)) note = R.string.copied
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        if (batch.readings.size > 1) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { batch.select(null) }) {
+                    Icon(painterResource(R.drawable.ic_arrow_back), contentDescription = null)
+                    Text(stringResource(R.string.back))
+                }
+                Text(stringResource(R.string.result_number, index + 1, batch.readings.size))
+            }
+        }
+        Kind(result)
+        val text: String? = result.text
+        when {
+            text == null -> Bytes(result.data, onCopy)
+            text.isEmpty() -> Text(stringResource(R.string.result_empty))
+            else -> Content(
+                text = text,
+                isSaved = isSaved(text, result.errorCorrection),
+                onCopy = onCopy,
+                onSave = {
+                    note = null
+                    scope.launch { note = onSave(text, result.errorCorrection) ?: R.string.save_done }
+                },
+                onUse = { onUse(text) },
+                onNoBrowser = { note = R.string.result_no_browser },
+            )
+        }
+        note?.let {
+            Text(
+                text = stringResource(it),
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                color = if (it in GOOD_NEWS) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.labelLarge,
+            )
+        }
+    }
+}
+
+@Composable
+private fun Kind(result: Reading) {
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         itemVerticalAlignment = Alignment.CenterVertically,

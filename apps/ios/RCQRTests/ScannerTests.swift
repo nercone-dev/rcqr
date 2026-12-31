@@ -7,8 +7,8 @@ import Testing
 struct ScannerTests {
     private func sight(_ text: String) async throws -> Camera.Event {
         let symbol = try CodeSymbol(text: text, colors: .dark, errorCorrection: .medium)
-        let reading = try await ImageSource.read(try symbol.png(side: 200)).reading
-        return .sight(Camera.Sight(reading: reading, corners: [.zero]))
+        let reading = try await ImageSource.read(try symbol.png(side: 200)).readings[0]
+        return .sight([Camera.Sight(reading: reading, corners: [.zero])])
     }
 
     @Test func aCodeInSightIsShownOnce() async throws {
@@ -16,19 +16,38 @@ struct ScannerTests {
         let (first, second) = (try await sight("first"), try await sight("second"))
         var run = scanner.begin()
         scanner.handle(first, of: run)
-        #expect(scanner.found?.reading.text == "first")
+        #expect(scanner.found?.readings.first?.text == "first")
         scanner.stop()
         // What was read stays marked behind the result.
-        #expect(scanner.sight != nil)
+        #expect(!scanner.sights.isEmpty)
         scanner.found = nil
         run = scanner.begin()
         scanner.handle(first, of: run)
         #expect(scanner.found == nil)
         scanner.showAgain()
-        #expect(scanner.found?.reading.text == "first")
+        #expect(scanner.found?.readings.first?.text == "first")
         scanner.found = nil
         scanner.handle(second, of: run)
-        #expect(scanner.found?.reading.text == "second")
+        #expect(scanner.found?.readings.first?.text == "second")
+    }
+
+    @Test func aFrameKeepsAllItsCodesAndMarksThemTogether() async throws {
+        let scanner = Scanner()
+        guard case .sight(let first) = try await sight("one"),
+              case .sight(let second) = try await sight("two") else { return }
+        let frame = Camera.Event.sight(first + second)
+        scanner.handle(frame, of: scanner.begin())
+        #expect(scanner.found?.readings.map(\.text) == ["one", "two"])
+        scanner.selected = 1
+        scanner.stop()
+        scanner.found = nil
+        #expect(scanner.selected == nil)
+        let run = scanner.begin()
+        scanner.handle(.sight(second), of: run)
+        #expect(scanner.found == nil)
+        scanner.handle(frame, of: run)
+        scanner.showAgain()
+        #expect(scanner.found?.readings.count == 2)
     }
 
     @Test func codesAreNewsAgainOnceTheyWereOutOfSight() {
@@ -68,7 +87,7 @@ struct ScannerTests {
         let run = scanner.begin()
         scanner.stop()
         scanner.handle(code, of: run)
-        #expect(scanner.found == nil && scanner.sight == nil)
+        #expect(scanner.found == nil && scanner.sights.isEmpty)
     }
 
     @Test func troubleWithTheCameraIsTold() {
@@ -99,6 +118,6 @@ struct ScannerTests {
         #expect(scanner.found == nil && scanner.problem == nil && !scanner.isReading)
         scanner.read { png }
         while scanner.isReading { try await Task.sleep(for: .milliseconds(10)) }
-        #expect(scanner.found?.reading.text == "a" && scanner.found?.image?.reading.corners.count == 4)
+        #expect(scanner.found?.readings.first?.text == "a" && scanner.found?.image?.readings.first?.corners.count == 4)
     }
 }

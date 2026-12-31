@@ -9,7 +9,7 @@ from typing import BinaryIO, ClassVar, Dict, Iterator, List, Optional, Sequence,
 
 from .helpers import QRCode, QRErrorCorrection, Raster
 from .helpers.raster import RGB
-from .versions import RCQR1, RCQR1Palette
+from .versions import RCQR1, RCQR1Palette, RCQR1Reading, RCQRReading
 
 class CLIVersion(ABC):
     """What the command line needs from one RCQR version.
@@ -39,13 +39,13 @@ class CLIVersion(ABC):
 
     @classmethod
     @abstractmethod
-    def read(cls, raster: Raster) -> str:
-        """The text of the symbol in an image; raises ValueError on failure."""
+    def readings(cls, raster: Raster, multiple: bool) -> Sequence[RCQRReading]:
+        """One or all the symbols in an image. Raises ValueError if none were read."""
 
     @classmethod
     @abstractmethod
-    def describe(cls, raster: Raster) -> List[Tuple[str, str]]:
-        """Returns (label, value) lines for the symbol in an image; raises ValueError on failure."""
+    def describe(cls, reading: RCQRReading) -> List[Tuple[str, str]]:
+        """Returns (label, value) lines for one symbol."""
 
 class CLIVersion1(CLIVersion):
     VERSION: ClassVar[int] = RCQR1.VERSION
@@ -88,12 +88,15 @@ class CLIVersion1(CLIVersion):
         return image, warning
 
     @classmethod
-    def read(cls, raster: Raster) -> str:
-        return RCQR1.read(raster).text
+    def readings(cls, raster: Raster, multiple: bool) -> List[RCQR1Reading]:
+        readings = RCQR1.read_all(raster) if multiple else [RCQR1.read(raster)]
+        if not readings:
+            raise ValueError("No symbol found")
+        return readings
 
     @classmethod
-    def describe(cls, raster: Raster) -> List[Tuple[str, str]]:
-        reading = RCQR1.read(raster)
+    def describe(cls, reading: RCQRReading) -> List[Tuple[str, str]]:
+        assert isinstance(reading, RCQR1Reading)
         code = reading.code
         # A symbol that was read is shown even if its text does not decode.
         try:
@@ -215,6 +218,7 @@ class CLI:
                 ("inspect", "i", CLI.inspect, "show the contents of RCQRs and QR codes")):
             command = sub.add_parser(name, aliases=(alias,), help=description)
             CLI.add_spec_argument(command)
+            command.add_argument("--all", action="store_true", help="report every readable code in each image")
             command.add_argument("files", nargs="*", metavar="FILE",
                                  help="PNG images; one is read from standard input if omitted or '-'")
             command.set_defaults(run=run, command_parser=command)
@@ -414,12 +418,19 @@ class CLI:
                 status = 1
                 continue
             try:
-                text = version.read(raster)
+                readings = version.readings(raster, args.all)
             except ValueError as e:
                 CLI.report(f"{name}: {e}")
                 status = 1
                 continue
-            CLI.write(text.encode("utf-8") + b"\n")
+            for reading in readings:
+                try:
+                    text = reading.text
+                except ValueError as e:
+                    CLI.report(f"{name}: {e}")
+                    status = 1
+                    continue
+                CLI.write(text.encode("utf-8") + b"\n")
         return status
 
     @staticmethod
@@ -433,13 +444,17 @@ class CLI:
                 status = 1
                 continue
             try:
-                lines = [("Version", str(version.VERSION))] + version.describe(raster)
+                readings = version.readings(raster, args.all)
             except ValueError as e:
                 CLI.report(f"{name}: {e}")
                 status = 1
                 continue
-            for label, value in lines:
-                CLI.write(f"{label + ':':<{CLI.LABEL_WIDTH}}{value}\n".encode("utf-8"))
+            for index, reading in enumerate(readings):
+                if index:
+                    CLI.write(b"\n")
+                lines = [("Version", str(version.VERSION))] + version.describe(reading)
+                for label, value in lines:
+                    CLI.write(f"{label + ':':<{CLI.LABEL_WIDTH}}{value}\n".encode("utf-8"))
         return status
 
     @staticmethod

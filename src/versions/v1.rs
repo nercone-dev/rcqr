@@ -272,6 +272,20 @@ pub struct RCQR1Reading {
 }
 
 impl RCQR1Reading {
+    /// The center and vertical extent used to group readings into rows.
+    fn position(&self) -> (f64, f64, f64) {
+        let corners = self.location.and_then(|l| l.corners()).unwrap_or_default();
+        let (x, y) = corners
+            .iter()
+            .fold((0.0, 0.0), |(x, y), (a, b)| (x + a, y + b));
+        let top = corners.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+        let bottom = corners
+            .iter()
+            .map(|p| p.1)
+            .fold(f64::NEG_INFINITY, f64::max);
+        (x / 4.0, y / 4.0, bottom - top)
+    }
+
     /// The QR code in the symbol, with its errors corrected.
     pub fn code(&self) -> &QRCode {
         &self.code
@@ -572,37 +586,33 @@ impl RCQR1 {
     ///
     /// If the image holds several, one of them is read.
     pub fn read(raster: &Raster) -> Result<RCQR1Reading, Error> {
-        let mut problem = Error::NotFound;
-        let mut last: Option<(QRLocation, Grid<RGB>)> = None;
-        for location in QRLocator::locate(raster)? {
-            let location = location?;
-            let colors = match last.take() {
-                // The same modules, with rows and columns exchanged.
-                Some((other, colors)) if location.mirrors(&other) => {
-                    Grid::from_fn(colors.size(), |row, column| colors[(column, row)])
-                }
-                _ => match QRLocator::sample(raster, &location) {
-                    Ok(colors) => colors,
-                    Err(e) if e.is_of_device() => return Err(e),
-                    Err(e) => {
-                        problem = e;
-                        continue;
-                    }
-                },
-            };
-            match Self::read_colors(&colors) {
-                Ok(reading) => {
-                    return Ok(RCQR1Reading {
-                        location: Some(location),
-                        ..reading
-                    });
-                }
-                Err(e) if e.is_of_device() => return Err(e),
-                Err(e) => problem = e,
-            }
-            last = Some((location, colors));
+        QRLocator::read_symbols(raster, false, Self::read_at)?
+            .pop()
+            .ok_or(Error::NotFound)
+    }
+
+    /// Reads distinct symbols in the image, including copies with the same data.
+    /// An image without a readable symbol gives an empty vector.
+    pub fn read_all(raster: &Raster) -> Result<Vec<RCQR1Reading>, Error> {
+        let mut readings = QRLocator::read_symbols(raster, true, Self::read_at)?;
+        // Small differences in the estimated centers should not reorder a row.
+        readings.sort_by(|a, b| a.position().1.total_cmp(&b.position().1));
+        let mut rest = readings.as_mut_slice();
+        while let Some(first) = rest.first() {
+            let (_, y, height) = first.position();
+            let count = rest.partition_point(|reading| reading.position().1 <= y + height / 3.0);
+            let (row, tail) = rest.split_at_mut(count.max(1));
+            row.sort_by(|a, b| a.position().0.total_cmp(&b.position().0));
+            rest = tail;
         }
-        Err(problem)
+        Ok(readings)
+    }
+
+    fn read_at(colors: &Grid<RGB>, location: QRLocation) -> Result<RCQR1Reading, Error> {
+        Ok(RCQR1Reading {
+            location: Some(location),
+            ..Self::read_colors(colors)?
+        })
     }
 
     /// Reads a symbol from the color of each module, without the quiet zone.

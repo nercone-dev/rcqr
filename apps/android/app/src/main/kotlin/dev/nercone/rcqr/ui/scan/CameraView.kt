@@ -139,7 +139,7 @@ private fun LiveOutline(outline: Outline?, resolution: Size, transformer: Mutabl
         val corners: FloatArray = last?.scaledTo(resolution.width, resolution.height) ?: return@Canvas
         val toScreen = Matrix(transformer.transformMatrix.values.copyOf()).apply { invert() }
         val places: List<Offset> = List(corners.size / 2) { toScreen.map(Offset(corners[it * 2], corners[it * 2 + 1])) }
-        drawOutline(places, color, opacity)
+        places.chunked(4).forEach { drawOutline(it, color, opacity) }
     }
 }
 

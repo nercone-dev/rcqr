@@ -13,6 +13,7 @@ mod qrlocator;
 mod qrsegment;
 mod raster;
 mod reedsolomon;
+mod warp;
 
 pub use bch::BCH;
 pub use bits::{BitReader, BitWriter};

@@ -1,8 +1,10 @@
 package dev.nercone.rcqr.ui.scan
 
+import dev.nercone.rcqr.core.Reading
+
 /**
  * Remembers which codes the camera sees, so that each is news only once: again
- * after it was out of sight. Several can take turns, as one is read per frame.
+ * after it was out of sight.
  *
  * Times are in milliseconds of any clock that does not jump.
  */
@@ -22,6 +24,14 @@ class Sightings {
         }
         old.until = maxOf(old.until, now + OUT_OF_SIGHT)
         return false
+    }
+
+    /** Record the whole frame even if the first code is new. */
+    @Synchronized
+    fun seeAll(readings: List<Reading>, now: Long): Boolean {
+        var news = false
+        for (reading in readings) if (see(reading.data, now)) news = true
+        return news
     }
 
     /** The camera stops. What it sees now stays known until it has seen something again. */

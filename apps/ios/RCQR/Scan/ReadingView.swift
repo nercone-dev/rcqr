@@ -1,5 +1,66 @@
 import SwiftUI
 
+/// A single code opens directly. Multiple codes share one sheet so that
+/// returning to the list never restarts the camera or reloads the photo.
+struct ReadingSheet: View {
+    let readings: [CodeReading]
+    @Binding var selected: Int?
+    let colors: PaletteColors
+    let use: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if readings.count == 1, let reading = readings.first {
+                    ReadingView(reading: reading, colors: colors, use: use)
+                } else {
+                    List(readings.indices, id: \.self) { index in
+                        let reading = readings[index]
+                        Button { selected = index } label: {
+                            HStack(spacing: 12) {
+                                Text(verbatim: String(index + 1))
+                                    .font(.headline.monospacedDigit())
+                                    .foregroundStyle(.white)
+                                    .frame(minWidth: 36, minHeight: 36)
+                                    .background(Color(.prominentButton), in: .circle)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(reading.isLayered ? "RCQR" : "QR code").font(.headline)
+                                    if let text = reading.text, text.isEmpty {
+                                        Text("This code is empty.")
+                                    } else {
+                                        Text(verbatim: reading.text.map(VisibleText.of) ?? VisibleText.hex(reading.data))
+                                            .lineLimit(2)
+                                    }
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                            }
+                            .contentShape(.rect)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .navigationTitle("Choose a code (\(readings.count))")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .navigationDestination(item: $selected) { index in
+                        ReadingView(reading: readings[index], colors: colors, use: use)
+                            .navigationTitle("Code \(index + 1) of \(readings.count)")
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar { done }
+                    }
+                }
+            }
+            .toolbar { done }
+        }
+        .presentationDetents([.medium, .large])
+        .presentationBackground(Color(.systemBackground))
+    }
+
+    @ToolbarContentBuilder private var done: some ToolbarContent {
+        ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+    }
+}
+
 /// What a code says, and what can be done with it. Nothing happens by itself.
 struct ReadingView: View {
     let reading: CodeReading
@@ -8,41 +69,30 @@ struct ReadingView: View {
     /// Called with the text if a code is to be made of it.
     let use: (String) -> Void
     @Environment(Library.self) private var library
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.openURL) private var openURL
     @State private var notice: Notice?
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
-                    kind
-                    if let text = reading.text {
-                        if text.isEmpty {
-                            Text("This code is empty.")
-                        } else {
-                            content(text)
-                        }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                kind
+                if let text = reading.text {
+                    if text.isEmpty {
+                        Text("This code is empty.")
                     } else {
-                        bytes
+                        content(text)
                     }
-                }
-                .padding(.horizontal, 24)
-                .padding(.bottom, 24)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .scrollBounceBehavior(.basedOnSize)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
+                } else {
+                    bytes
                 }
             }
-            .notice($notice)
+            .padding(.horizontal, 24)
+            .padding(.bottom, 24)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .presentationDetents([.medium, .large])
-        // Text would be hard to read with the camera's picture behind it.
-        .presentationBackground(Color(.systemBackground))
+        .scrollBounceBehavior(.basedOnSize)
+        .notice($notice)
     }
 
     private var kind: some View {

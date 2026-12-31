@@ -94,6 +94,8 @@
     <string name="scan_disabled">この端末ではカメラが無効になっています。端末の設定か、管理者による制限をご確認ください。</string>
     <string name="scan_do_not_disturb">サイレントモード中はカメラを使えません。</string>
     <string name="scan_failed">カメラで問題が発生しました。再試行しても直らない場合は、端末を再起動してください。</string>
+    <string name="result_choose">コードを選択（%1$d件）</string>
+    <string name="result_number">コード %1$d / %2$d</string>
     <string name="result_rcqr">RCQR</string>
     <string name="result_qr">QRコード</string>
     <string name="result_intact">損傷なし</string>

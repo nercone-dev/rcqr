@@ -7,7 +7,7 @@ use clap::builder::{PossibleValuesParser, RangedU64ValueParser};
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use rcqr::helpers::RGB;
-use rcqr::{Error, QRErrorCorrection, RCQR1, RCQR1Options, RCQR1Palette, Raster};
+use rcqr::{Error, QRErrorCorrection, RCQR1, RCQR1Options, RCQR1Palette, RCQR1Reading, Raster};
 
 /// Generate and read RCQRs (QR codes with colored layers).
 #[derive(Parser)]
@@ -101,6 +101,9 @@ pub struct FileArguments {
     /// RCQR specification version (default: the latest)
     #[arg(short, long, value_name = "VERSION", value_parser = CLI::parse_spec)]
     pub spec: Option<u32>,
+    /// report every readable code in each image
+    #[arg(long)]
+    pub all: bool,
     /// PNG images; one is read from standard input if omitted or '-'
     #[arg(value_name = "FILE")]
     pub files: Vec<PathBuf>,
@@ -123,10 +126,13 @@ pub trait CLIVersion: Sync {
         args: &GenerateArguments,
         text: &str,
     ) -> Result<(Vec<u8>, Option<&'static str>), Error>;
-    /// The text of the symbol in an image.
-    fn read(&self, raster: &Raster) -> Result<String, Error>;
-    /// The (label, value) lines for the symbol in an image.
-    fn describe(&self, raster: &Raster) -> Result<Vec<(&'static str, String)>, Error>;
+    /// One result per symbol, including text errors.
+    fn contents(
+        &self,
+        raster: &Raster,
+        all: bool,
+        inspect: bool,
+    ) -> Result<Vec<Result<String, Error>>, Error>;
 }
 
 pub struct CLIVersion1;
@@ -199,12 +205,35 @@ impl CLIVersion for CLIVersion1 {
         Ok((image, warning))
     }
 
-    fn read(&self, raster: &Raster) -> Result<String, Error> {
-        RCQR1::read(raster)?.text()
+    fn contents(
+        &self,
+        raster: &Raster,
+        all: bool,
+        inspect: bool,
+    ) -> Result<Vec<Result<String, Error>>, Error> {
+        let readings = if all {
+            RCQR1::read_all(raster)?
+        } else {
+            vec![RCQR1::read(raster)?]
+        };
+        if readings.is_empty() {
+            return Err(Error::NotFound);
+        }
+        Ok(readings
+            .iter()
+            .map(|reading| {
+                if inspect {
+                    Ok(CLI::description(self.version(), Self::describe(reading)))
+                } else {
+                    reading.text()
+                }
+            })
+            .collect())
     }
+}
 
-    fn describe(&self, raster: &Raster) -> Result<Vec<(&'static str, String)>, Error> {
-        let reading = RCQR1::read(raster)?;
+impl CLIVersion1 {
+    fn describe(reading: &RCQR1Reading) -> Vec<(&'static str, String)> {
         let code = reading.code();
         let size = code.size();
         // A symbol that was read is shown even if its text does not decode.
@@ -220,7 +249,7 @@ impl CLIVersion for CLIVersion1 {
         } else {
             "not read"
         };
-        Ok(vec![
+        vec![
             ("Layers", layers.to_owned()),
             ("QR version", format!("{} ({size}x{size})", code.version())),
             ("Correction", code.error_correction().name().to_owned()),
@@ -230,7 +259,7 @@ impl CLIVersion for CLIVersion1 {
                 format!("{} of {} modules", reading.restored(), size * size),
             ),
             ("Text", text),
-        ])
+        ]
     }
 }
 
@@ -498,7 +527,7 @@ impl CLI {
         out: &mut impl Write,
         err: &mut impl Write,
         separate: bool,
-        each: impl Fn(&Raster) -> Result<String, Error>,
+        each: impl Fn(&Raster) -> Result<Vec<Result<String, Error>>, Error>,
     ) -> io::Result<u8> {
         let standard_input = [PathBuf::from("-")];
         let files = if files.is_empty() {
@@ -520,7 +549,20 @@ impl CLI {
             };
             let result = raster.and_then(|raster| each(&raster).map_err(|e| e.to_string()));
             match result {
-                Ok(text) => writeln!(out, "{text}")?,
+                Ok(items) => {
+                    for (index, item) in items.into_iter().enumerate() {
+                        if separate && index > 0 {
+                            writeln!(out)?;
+                        }
+                        match item {
+                            Ok(text) => writeln!(out, "{text}")?,
+                            Err(e) => {
+                                writeln!(err, "rcqr: {}: {e}", path.display())?;
+                                status = 1;
+                            }
+                        }
+                    }
+                }
                 Err(problem) => {
                     writeln!(err, "rcqr: {}: {problem}", path.display())?;
                     status = 1;
@@ -531,9 +573,9 @@ impl CLI {
     }
 
     /// The lines inspect prints for one image.
-    pub fn description(version: &dyn CLIVersion, raster: &Raster) -> Result<String, Error> {
-        let mut lines = vec![("Version", version.version().to_string())];
-        lines.extend(version.describe(raster)?);
+    fn description(version: u32, fields: Vec<(&str, String)>) -> String {
+        let mut lines = vec![("Version", version.to_string())];
+        lines.extend(fields);
         let lines: Vec<String> = lines
             .into_iter()
             .map(|(label, value)| {
@@ -541,7 +583,7 @@ impl CLI {
                 format!("{label:<width$}{value}", width = Self::LABEL_WIDTH)
             })
             .collect();
-        Ok(lines.join("\n"))
+        lines.join("\n")
     }
 
     /// Reports a usage error the way clap does for `subcommand`.
@@ -592,12 +634,14 @@ impl CLI {
             }
             Command::Read(args) => {
                 let version = version(args.spec);
-                Self::each_raster(&args.files, stdin, out, err, false, |r| version.read(r))
+                Self::each_raster(&args.files, stdin, out, err, false, |r| {
+                    version.contents(r, args.all, false)
+                })
             }
             Command::Inspect(args) => {
                 let version = version(args.spec);
                 Self::each_raster(&args.files, stdin, out, err, true, |r| {
-                    Self::description(version, r)
+                    version.contents(r, args.all, true)
                 })
             }
         };

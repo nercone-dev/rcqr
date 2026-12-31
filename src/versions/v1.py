@@ -386,22 +386,35 @@ class RCQR1(RCQRBase):
         If the image holds several, one of them is read. Raises ValueError
         if none can be read.
         """
-        problem = "No symbol found"
-        last: Optional[QRLocation] = None
-        colors: List[List[RGB]] = []
-        for location in QRLocator.locate(raster):
-            try:
-                if last is not None and location.mirrors(last):
-                    # The same modules, with rows and columns exchanged.
-                    colors = [list(column) for column in zip(*colors)]
-                else:
-                    colors = QRLocator.sample(raster, location)
-                last = location
-                reading = cls.read_colors(colors)
-                return RCQR1Reading(reading.code, reading.references, reading.restored, location)
-            except ValueError as e:
-                problem = str(e)
-        raise ValueError(problem)
+        return QRLocator.read_symbols(raster, False, cls._read_at)[0]
+
+    @classmethod
+    def read_all(cls, raster: Raster) -> List[RCQR1Reading]:
+        """All distinct symbols in the image, including copies with the same
+        data. An image without a readable symbol gives an empty list."""
+        readings = QRLocator.read_symbols(raster, True, cls._read_at)
+
+        def position(reading: RCQR1Reading) -> Tuple[float, float, float]:
+            assert reading.location is not None
+            xs, ys = zip(*reading.location.corners())
+            return sum(xs) / 4, sum(ys) / 4, max(ys) - min(ys)
+
+        # Small differences in the estimated centers should not reorder a row.
+        readings.sort(key=lambda reading: position(reading)[1])
+        start = 0
+        while start < len(readings):
+            _, y, height = position(readings[start])
+            end = start + 1
+            while end < len(readings) and position(readings[end])[1] <= y + height / 3:
+                end += 1
+            readings[start:end] = sorted(readings[start:end], key=lambda reading: position(reading)[0])
+            start = end
+        return readings
+
+    @classmethod
+    def _read_at(cls, colors: List[List[RGB]], location: QRLocation) -> RCQR1Reading:
+        reading = cls.read_colors(colors)
+        return RCQR1Reading(reading.code, reading.references, reading.restored, location)
 
     @classmethod
     def read_colors(cls, colors: Sequence[Sequence[RGB]]) -> RCQR1Reading:

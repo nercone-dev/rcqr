@@ -105,6 +105,8 @@
     {"id": "scan_failed", "en": "The camera reports a failure. Try again, or restart the device if that does not help.", "ja": "カメラで問題が発生しました。再試行しても直らない場合は、端末を再起動してください。"}
   ],
   "result": [
+    {"id": "result_choose", "en": "Choose a code (%1$d)", "ja": "コードを選択（%1$d件）"},
+    {"id": "result_number", "en": "Code %1$d of %2$d", "ja": "コード %1$d / %2$d"},
     {"id": "result_rcqr", "en": "RCQR", "ja": "RCQR"},
     {"id": "result_qr", "en": "QR code", "ja": "QRコード"},
     {"id": "result_intact", "en": "Undamaged", "ja": "損傷なし"},

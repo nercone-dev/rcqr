@@ -32,11 +32,16 @@ object RCQR {
      * @param pixels a direct buffer of RGBA, whose opacity is not looked at. It must not change meanwhile.
      * @param stride how many bytes apart the rows begin.
      */
-    fun read(pixels: ByteBuffer, width: Int, height: Int, stride: Int): Reading? {
+    fun read(pixels: ByteBuffer, width: Int, height: Int, stride: Int): Reading? =
+        readAll(pixels, width, height, stride).firstOrNull()
+
+    fun readAll(pixels: ByteBuffer, width: Int, height: Int, stride: Int): List<Reading> {
         require(pixels.isDirect) { "The buffer is not direct" }
-        return RCQRNative.read(pixels, width, height, stride)
+        return RCQRNative.read(pixels, width, height, stride).asList()
     }
 
     /** The same for a bitmap of the kind `ARGB_8888`, whose pixels need not be copied. */
-    fun read(bitmap: Bitmap): Reading? = RCQRNative.readBitmap(bitmap)
+    fun read(bitmap: Bitmap): Reading? = readAll(bitmap).firstOrNull()
+
+    fun readAll(bitmap: Bitmap): List<Reading> = RCQRNative.readBitmap(bitmap).asList()
 }

@@ -123,3 +123,10 @@ def test_folders_that_do_not_exist_are_no_files(tmp_path: Path) -> None:
 def test_messages_stay_out_of_the_image() -> None:
     result = subprocess.run(["sh", "-c", f'exec "{sys.executable}" -m rcqr g a -p vivid 2>&-'], stdout=subprocess.PIPE)
     assert result.returncode == 0 and result.stdout.decode() == RCQR1.from_text("a", RCQR1Palette.VIVID).to_svg()
+
+def test_all_symbols_in_one_file() -> None:
+    image = RCQR1.from_text("again").to_raster(4, 4)
+    pair = Raster(image.width, 2 * image.height, image.data * 2).to_png()
+    assert rcqr(["read"], pair)[:2] == (0, b"again\n")
+    assert rcqr(["read", "--all"], pair)[:2] == (0, b"again\nagain\n")
+    assert rcqr(["inspect", "--all"], pair)[1].count(b"Text:        again") == 2

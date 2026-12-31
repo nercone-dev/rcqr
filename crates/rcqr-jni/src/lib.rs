@@ -120,8 +120,8 @@ pub fn symbol_png<'local>(
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
-/// Reads the RCQR or ordinary QR code in a direct buffer of RGBA pixels, whose
-/// fourth samples mean nothing. `null` if there is none that can be read.
+/// Reads all RCQRs and ordinary QR codes in a direct buffer of RGBA pixels, whose
+/// fourth samples mean nothing.
 #[jni_mangle("dev.nercone.rcqr.core.RCQRNative")]
 pub fn read<'local>(
     mut env: EnvUnowned<'local>,
@@ -140,7 +140,7 @@ pub fn read<'local>(
         // Kotlin side does not write to it meanwhile.
         let data = unsafe { std::slice::from_raw_parts(data, length) };
         let raster = Input::raster(width, height, stride, data)?;
-        Output::reading(env, &raster)
+        Output::readings(env, &raster)
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }
@@ -156,7 +156,7 @@ pub fn read_bitmap<'local>(
 ) -> JObject<'local> {
     env.with_env(|env| -> Result<_, BridgeError> {
         let raster = LockedBitmap::new(env, &bitmap)?.raster()?;
-        Output::reading(env, &raster)
+        Output::readings(env, &raster)
     })
     .resolve::<ThrowRuntimeExAndDefault>()
 }

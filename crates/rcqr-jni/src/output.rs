@@ -1,7 +1,7 @@
 use jni::objects::{JDoubleArray, JObject, JString, JValue};
 use jni::sys::{jboolean, jint};
 use jni::{Env, jni_sig, jni_str};
-use rcqr::{Error, QRErrorCorrection, RCQR, Raster};
+use rcqr::{Error, QRErrorCorrection, RCQR, RCQR1Reading, Raster};
 
 use crate::error::BridgeError;
 
@@ -9,17 +9,29 @@ use crate::error::BridgeError;
 pub struct Output;
 
 impl Output {
-    /// What the symbol in an image says, as a `dev.nercone.rcqr.core.Reading`;
-    /// `null` if there is none that can be read.
-    pub fn reading<'local>(
+    /// An array of dev.nercone.rcqr.core.Reading in image order.
+    pub fn readings<'local>(
         env: &mut Env<'local>,
         raster: &Raster,
     ) -> Result<JObject<'local>, BridgeError> {
-        let reading = match RCQR::read(raster) {
-            Ok(reading) => reading,
-            Err(error) if error.is_of_device() => return Err(error.into()),
-            Err(_) => return Ok(JObject::null()),
-        };
+        let readings = RCQR::read_all(raster)?;
+        let count = jint::try_from(readings.len()).map_err(|_| BridgeError::Argument)?;
+        let array = env.new_object_array(
+            count,
+            jni_str!("dev/nercone/rcqr/core/Reading"),
+            JObject::null(),
+        )?;
+        for (i, reading) in readings.iter().enumerate() {
+            let value = Self::reading(env, reading)?;
+            array.set_element(env, i, &value)?;
+        }
+        Ok(array.into())
+    }
+
+    fn reading<'local>(
+        env: &mut Env<'local>,
+        reading: &RCQR1Reading,
+    ) -> Result<JObject<'local>, BridgeError> {
         let code = reading.code();
         let text = match reading.text() {
             Ok(text) => JObject::from(JString::from_str(env, text)?),

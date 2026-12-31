@@ -21,6 +21,10 @@ import dev.nercone.rcqr.core.Reading
 import dev.nercone.rcqr.core.SymbolColors
 import dev.nercone.rcqr.ui.scan.PhotoReader
 import dev.nercone.rcqr.ui.scan.Still
+import dev.nercone.rcqr.ui.scan.ScanResult
+import dev.nercone.rcqr.ui.scan.Sightings
+import dev.nercone.rcqr.ui.scan.Orientation
+import dev.nercone.rcqr.ui.scan.Outline
 import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -46,6 +50,32 @@ class RCQRTest {
     }
 
     private fun decode(png: ByteArray): Bitmap = BitmapFactory.decodeByteArray(png, 0, png.size)
+
+    @Test
+    fun theWholeFrameCanBeReviewed() {
+        val palette = PalettePreset.entries.first().palette
+        val code = decode(checkNotNull(RCQR.png("same", palette, ErrorCorrection.M, 180)))
+        val pair = Bitmap.createBitmap(code.width * 2, code.height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(pair)
+        canvas.drawBitmap(code, 0f, 0f, null)
+        canvas.drawBitmap(code, code.width.toFloat(), 0f, null)
+        val readings = RCQR.readAll(pair)
+        assertEquals(listOf("same", "same"), readings.map { it.text })
+        val buffer = ByteBuffer.allocateDirect(pair.rowBytes * pair.height)
+        pair.copyPixelsToBuffer(buffer)
+        assertEquals(2, RCQR.readAll(buffer, pair.width, pair.height, pair.rowBytes).size)
+        val sightings = Sightings()
+        assertTrue(sightings.seeAll(readings, 0))
+        assertTrue(!sightings.seeAll(readings, 100))
+        val outline = Outline.of(readings, pair.width, pair.height)
+        val result = ScanResult(readings, Still.around(pair, outline, Orientation(false, 90)))
+        assertEquals(16, result.still.outline.corners.size)
+        assertNull(result.selected)
+        result.select(1)
+        assertEquals(1, result.selected)
+        result.select(null)
+        assertNull(result.selected)
+    }
 
     @Test
     fun everyPresetAndLevelIsReadBack() {
@@ -175,7 +205,7 @@ class RCQRTest {
                 }
                 val turned: Bitmap = Bitmap.createBitmap(image, 0, 0, image.width, image.height, turn, true)
                 file.outputStream().use { turned.compress(Bitmap.CompressFormat.JPEG, 80, it) }
-                assertEquals("$degrees $mirror", text, reader.read(Uri.fromFile(file))?.reading?.text)
+                assertEquals("$degrees $mirror", text, reader.read(Uri.fromFile(file))?.readings?.single()?.text)
             }
         }
         // Dark on nothing, for which white paper is right, and light on nothing, which needs black.
@@ -187,7 +217,7 @@ class RCQRTest {
             for (i in pixels.indices) pixels[i] = if (pixels[i] == front) ink else 0
             clear.setPixels(pixels, 0, clear.width, 0, 0, clear.width, clear.height)
             file.outputStream().use { clear.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            val reading: Reading = checkNotNull(reader.read(Uri.fromFile(file))) { "$ink" }.reading
+            val reading: Reading = checkNotNull(reader.read(Uri.fromFile(file))) { "$ink" }.readings.single()
             assertEquals(text, reading.text)
             assertTrue(!reading.isLayered)
         }

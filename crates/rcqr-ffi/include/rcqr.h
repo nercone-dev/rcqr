@@ -123,6 +123,16 @@ rcqr_status rcqr_read(const uint8_t *pixels, size_t length, size_t width, size_t
                       size_t stride, rcqr_format format, rcqr_reading **out);
 void rcqr_reading_free(rcqr_reading *reading);
 
+/* All readable codes in the same pixel format as rcqr_read. An empty
+ * collection is a success. Free only the collection with rcqr_readings_free. */
+typedef struct rcqr_readings rcqr_readings;
+rcqr_status rcqr_read_all(const uint8_t *pixels, size_t length, size_t width, size_t height,
+                          size_t stride, rcqr_format format, rcqr_readings **out);
+size_t rcqr_readings_count(const rcqr_readings *readings);
+/* Borrowed until rcqr_readings_free. NULL for an index outside the collection. */
+const rcqr_reading *rcqr_readings_get(const rcqr_readings *readings, size_t index);
+void rcqr_readings_free(rcqr_readings *readings);
+
 /* The text of the symbol in UTF-8, without a zero at its end. */
 rcqr_status rcqr_reading_text(const rcqr_reading *reading, rcqr_bytes *out);
 

@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +25,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
@@ -84,6 +86,7 @@ fun ScanScreen(
                 PickerButtons(pickers, isEnabled = !isReadingPhoto)
             }
         }
+        result?.let { StillView(it.still, it.selected, Modifier.background(Color.Black)) }
         if (isReadingPhoto) {
             ReadingCard(onCancel = model::cancelPhoto, Modifier.align(Alignment.Center))
         }
@@ -91,9 +94,9 @@ fun ScanScreen(
 
     result?.let {
         ResultSheet(
-            result = it,
-            isSaved = { text -> isSaved(text, it.errorCorrection) },
-            onSave = { text -> onSave(text, it.errorCorrection) },
+            batch = it,
+            isSaved = isSaved,
+            onSave = onSave,
             onUse = { text ->
                 model.closeResult()
                 onUse(text)

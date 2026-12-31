@@ -9,7 +9,7 @@ import dev.nercone.rcqr.core.Reading
 
 /** What a frame of the camera shows. */
 class Frame(
-    val reading: Reading,
+    val readings: List<Reading>,
     val outline: Outline,
     /** The frame itself, if its code is news. */
     val still: Still?,
@@ -48,12 +48,12 @@ class FrameReader(
 
     private fun read(image: ImageProxy, now: Long): Frame? {
         val plane: ImageProxy.PlaneProxy = image.planes[0]
-        val reading: Reading = RCQR.read(plane.buffer, image.width, image.height, plane.rowStride) ?: return null
-        val corners = FloatArray(reading.corners.size) { reading.corners[it].toFloat() }
-        val outline = Outline(corners, image.width, image.height)
+        val readings: List<Reading> = RCQR.readAll(plane.buffer, image.width, image.height, plane.rowStride)
+        if (readings.isEmpty()) return null
+        val outline = Outline.of(readings, image.width, image.height)
         val isMirrored: Boolean = facing == CameraSelector.LENS_FACING_FRONT
-        val still: Still? = if (sightings.see(reading.data, now)) Still.of(image, outline, isMirrored) else null
-        return Frame(reading, outline, still)
+        val still: Still? = if (sightings.seeAll(readings, now)) Still.of(image, outline, isMirrored) else null
+        return Frame(readings, outline, still)
     }
 
     private companion object {

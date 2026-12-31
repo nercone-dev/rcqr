@@ -7,7 +7,7 @@ final class Scanner {
     /// A reading that is shown.
     struct Find: Identifiable {
         let id: UUID = UUID()
-        let reading: CodeReading
+        let readings: [CodeReading]
         /// The image that it is from, if that is not the camera.
         var image: ReadImage?
     }
@@ -20,10 +20,11 @@ final class Scanner {
     let camera: Camera = Camera()
     private(set) var state: State = .stopped
     /// What the camera sees now, or saw last if a result is shown.
-    private(set) var sight: Camera.Sight?
+    private(set) var sights: [Camera.Sight] = []
+    var selected: Int?
     private(set) var isTorchOn: Bool = false
     private(set) var isReading: Bool = false
-    var found: Find?
+    var found: Find? { didSet { selected = nil } }
     var problem: RCQRError?
 
     private let clock: ContinuousClock = ContinuousClock()
@@ -47,7 +48,7 @@ final class Scanner {
         run += 1
         if case .trouble = state {} else { state = .stopped }
         // The last picture stays behind a result, and so does the outline in it.
-        if found == nil { sight = nil }
+        if found == nil { sights = [] }
         isTorchOn = false
         sightings.pause(at: clock.now)
         camera.stop()
@@ -73,14 +74,14 @@ final class Scanner {
 
     /// Shows the result for the code in sight once more.
     func showAgain() {
-        if let sight { found = Find(reading: sight.reading) }
+        if !sights.isEmpty { found = Find(readings: sights.map(\.reading)) }
     }
 
     /// Begins to wait for events, and gives the number that they need.
     func begin() -> Int {
         run += 1
         state = .starting
-        sight = nil
+        sights = []
         sightings.resume(at: clock.now)
         return run
     }
@@ -92,20 +93,22 @@ final class Scanner {
             state = .running
         case .trouble(let trouble):
             state = .trouble(trouble)
-            sight = nil
+            sights = []
         case .torch(let isOn):
             isTorchOn = isOn
             wantsTorch = isOn
-        case .sight(let sight):
-            if sight != nil {
-                self.sight = sight
-                seen = clock.now
-            } else if clock.now - seen > Sightings.outOfSight {
-                // A few frames without a code can just be blurred.
-                self.sight = nil
-            }
-            if let sight, sightings.see(sight.reading.data, at: clock.now), found == nil {
-                found = Find(reading: sight.reading)
+        case .sight(let frame):
+            guard found == nil else { return }
+            let now = clock.now
+            if !frame.isEmpty {
+                sights = frame
+                seen = now
+                // Mark all of them, even after the first new code in the frame.
+                var isNew = false
+                for sight in frame where sightings.see(sight.reading.data, at: now) { isNew = true }
+                if isNew { showAgain() }
+            } else if now - seen > Sightings.outOfSight {
+                sights = []
             }
         }
     }
@@ -131,7 +134,7 @@ final class Scanner {
             guard !Task.isCancelled else { return }
             isReading = false
             switch result {
-            case .success(let image): found = Find(reading: image.reading, image: image)
+            case .success(let image): found = Find(readings: image.readings, image: image)
             case .failure(let error): problem = error as? RCQRError ?? .image
             }
         }

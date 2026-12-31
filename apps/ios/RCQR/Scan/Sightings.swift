@@ -1,7 +1,7 @@
 import Foundation
 
 /// Remembers which codes the camera sees, so that each is news only once: again after it was out of
-/// sight. Several can take turns, as one is read per frame.
+/// sight.
 struct Sightings {
     private struct Sighting {
         let content: Data

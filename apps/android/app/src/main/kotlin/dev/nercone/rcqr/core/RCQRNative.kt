@@ -22,7 +22,7 @@ internal object RCQRNative {
 
     external fun symbolPng(text: ByteArray, palette: ByteArray, level: Int, side: Int): ByteArray?
 
-    external fun read(pixels: ByteBuffer, width: Int, height: Int, stride: Int): Reading?
+    external fun read(pixels: ByteBuffer, width: Int, height: Int, stride: Int): Array<Reading>
 
-    external fun readBitmap(bitmap: Bitmap): Reading?
+    external fun readBitmap(bitmap: Bitmap): Array<Reading>
 }

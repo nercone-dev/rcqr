@@ -95,6 +95,8 @@
     <string name="scan_disabled">The camera is turned off on this device, by a setting or by whoever manages it.</string>
     <string name="scan_do_not_disturb">The camera cannot be used while Do Not Disturb is on.</string>
     <string name="scan_failed">The camera reports a failure. Try again, or restart the device if that does not help.</string>
+    <string name="result_choose">Choose a code (%1$d)</string>
+    <string name="result_number">Code %1$d of %2$d</string>
     <string name="result_rcqr">RCQR</string>
     <string name="result_qr">QR code</string>
     <string name="result_intact">Undamaged</string>

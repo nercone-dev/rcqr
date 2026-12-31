@@ -17,21 +17,21 @@ What `apps/ios` and `apps/android` have in common, and where they differ on purp
 | Palettes | Dark, Light, Vivid, those of the user, *Other* for the colors of a saved code that are none of these, *New*. Below them a button to edit the chosen palette or a copy of it |
 | Thumbnail of a palette | On the background, the layers over each other at half opacity where a code shows them (green top left, blue to its right, red below), and the front in the lower right |
 | Palette editor | A form with a preview that stays in sight: above it, or beside it in low windows. It has the text that is being made. Then who can read it, the name, the colors of code and background, the layers with an explanation. Each row has the name, the hexadecimal value and the color, and opens the color picker, above which the preview can be seen. Leaving with changes asks first |
-| Scan | An explanation before the camera is asked for. The picture with an outline around the code, a hint while there is none, and *Show result* while a code is in sight whose result was closed. Photos and files as other sources |
-| Result | What it is (RCQR or QR code) with the number of restored modules, the text, for a link the button to open it with the server that it leads to, then copy, share, save, use in Create |
+| Scan | An explanation before the camera is asked for. The picture with outlines around the codes, a hint while there is none, and *Show result* while a code is in sight whose result was closed. Photos and files as other sources |
+| Result | When several codes were read, a numbered list with previews before the details. What it is (RCQR or QR code) with the number of restored modules, the text, for a link the button to open it with the server that it leads to, then copy, share, save, use in Create |
 | Saved | The newest first, with a preview, the text, the date and the level. Licenses are reached from here |
 
 Behaviour that is the same:
 
 - The camera reads a frame at most every 80 ms. It stops while a result, a picker or another screen is in front, and the last picture stays behind the result.
-- A code is news once, and again after it was out of sight for 0.6 seconds. Codes that were in sight when the camera stopped get 3 seconds to be seen again.
+- All readings of a frame are recorded together. A code is news once, and again after it was out of sight for 0.6 seconds. Codes that were in sight when the camera stopped get 3 seconds to be seen again.
 - Characters that nobody sees or that reorder others are written out (`\u{202E}`) wherever a text of unknown origin is shown: those with the Unicode property `Default_Ignorable_Code_Point`, controls, marks of direction, U+2028, U+2029 and U+2800. Joiners and variation selectors are not, as emoji, names and some scripts need them. Only complete `http` and `https` links without any of these, and without escapes in the name of the server, can be opened, and the server is shown in ASCII, as letters of other scripts can look like Latin ones.
 - *Save* keeps the same code (text, palette, level) only once, and the button says *Saved* then. From a result, it takes the palette chosen in Create and the level of the code that was read.
 - Images are read with up to 32 million pixels. Where they are transparent they are taken for white, and for black if there is no code then. The image stays behind the result, with an outline. Reading can be cancelled, and leaving the screen does so.
 - A palette without a name gets the usual one. Several can have the same colors; the one that was chosen or saved last is the chosen one.
 - What is saved, and what happens if that file cannot be read, is in [design.md](design.md#applications).
 
-- The image or the last picture of the camera is behind the result, cut to the surroundings of the code, whose outline has a white edge.
+- The image or the last picture of the camera is behind the result. Each outline has a white edge. Numbers match the list of readings to their positions, including copies with the same data. Selecting one highlights its outline. Returning to the list keeps the same picture and results.
 - Failures of saving stay until they were read; successes are shown for a moment.
 - The picture of the camera can be made larger with two fingers, and a tap focuses.
 - Both platforms have the same table of links in their tests (`TextTests.swift`, `LinkTest.kt`).

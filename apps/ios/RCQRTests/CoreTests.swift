@@ -13,11 +13,27 @@ nonisolated struct CoreTests {
     @Test(arguments: presets, ErrorCorrection.allCases)
     func imagesAreReadBack(colors: PaletteColors, errorCorrection: ErrorCorrection) async throws {
         let symbol = try CodeSymbol(text: Self.text, colors: colors, errorCorrection: errorCorrection)
-        let reading = try await ImageSource.read(try symbol.png(side: 512)).reading
+        let reading = try await ImageSource.read(try symbol.png(side: 512)).readings[0]
         #expect(reading.text == Self.text)
         #expect(reading.data == Data(Self.text.utf8))
         #expect(reading.isLayered)
         #expect(reading.corners.count == 4)
+    }
+
+    @Test func twoCopiesKeepTheirOwnCorners() throws {
+        let image = try CodeSymbol(text: Self.text, colors: .light, errorCorrection: .medium).image()
+        let side = image.width * 5
+        let context = try #require(CGContext(
+            data: nil, width: side * 2, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ))
+        context.interpolationQuality = .none
+        for x in [0, side] { context.draw(image, in: CGRect(x: x, y: 0, width: side, height: side)) }
+        let readings = try CodeReading.all(image: #require(context.makeImage()))
+        try #require(readings.count == 2)
+        #expect(readings.map(\.text) == [Self.text, Self.text])
+        #expect(readings[0].corners[0].x < CGFloat(side))
+        #expect(readings[1].corners[0].x > CGFloat(side))
     }
 
     @Test func pngHasAtLeastTheWidthAskedFor() async throws {
@@ -58,7 +74,7 @@ nonisolated struct CoreTests {
         context.draw(image, in: CGRect(x: 640, y: 720 - 100 - side, width: side, height: side))
         CVPixelBufferUnlockBaseAddress(frame, [])
 
-        let sight = try #require(Camera.sight(of: frame))
+        let sight = try #require(Camera.sights(of: frame).first)
         #expect(sight.reading.text == Self.text)
         let (near, far) = (CGPoint(x: 672, y: 132), CGFloat(symbol.size * 8))
         let expected = [
@@ -102,7 +118,7 @@ nonisolated struct CoreTests {
                 context.fill(CGRect(x: x * 6, y: (modules.width - 1 - y) * 6, width: 6, height: 6))
             }
         }
-        #expect(try CodeReading(image: try #require(context.makeImage())).text == Self.text)
+        #expect(try CodeReading.all(image: try #require(context.makeImage())).first?.text == Self.text)
     }
 
     @Test func codesInLongImagesAreRead() async throws {
@@ -119,7 +135,7 @@ nonisolated struct CoreTests {
         let png = try #require(CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil))
         CGImageDestinationAddImage(png, try #require(context.makeImage()), nil)
         #expect(CGImageDestinationFinalize(png))
-        #expect(try await ImageSource.read(data as Data).reading.text == Self.text)
+        #expect(try await ImageSource.read(data as Data).readings.first?.text == Self.text)
     }
 
     @Test func failuresAreTold() async throws {

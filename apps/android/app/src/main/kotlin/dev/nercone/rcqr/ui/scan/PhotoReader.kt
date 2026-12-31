@@ -31,7 +31,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** A code that was read in an image, and the part of the image around it. */
-class Photo(val reading: Reading, val still: Still)
+class Photo(val readings: List<Reading>, val still: Still)
 
 /**
  * Reads codes in photos and other images.
@@ -63,7 +63,11 @@ class PhotoReader(
                     papers.firstNotNullOfOrNull { paper ->
                         ensureActive()
                         val shown: Bitmap = if (paper == null) image else onPaper(image, paper)
-                        RCQR.read(shown)?.let { Photo(it, still(shown, it, orientation(bytes))) }
+                        val readings = RCQR.readAll(shown)
+                        if (readings.isEmpty()) null else {
+                            val outline = Outline.of(readings, shown.width, shown.height)
+                            Photo(readings, Still.around(shown, outline, orientation(bytes)))
+                        }
                     }
                 }
             } catch (error: OutOfMemoryError) {
@@ -158,11 +162,6 @@ class PhotoReader(
         } catch (_: IOException) {
             Orientation(isFlipped = false, degrees = 0)
         }
-
-    private fun still(image: Bitmap, reading: Reading, orientation: Orientation): Still {
-        val corners = FloatArray(reading.corners.size) { reading.corners[it].toFloat() }
-        return Still.around(image, Outline(corners, image.width, image.height), orientation)
-    }
 
     companion object {
         /** More hardly help. Counted in all, as codes in long screenshots would become too small otherwise. */

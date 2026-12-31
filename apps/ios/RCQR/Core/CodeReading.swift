@@ -16,15 +16,25 @@ nonisolated struct CodeReading: Equatable, Sendable {
     /// The corners around the code, in pixels of the image.
     let corners: [CGPoint]
 
-    init(
+    private static func all(
         pixels: UnsafeRawBufferPointer, width: Int, height: Int, stride: Int, format: rcqr_format
-    ) throws(RCQRError) {
+    ) throws(RCQRError) -> [CodeReading] {
         var handle: OpaquePointer?
-        try RCQRError.check(rcqr_read(
+        try RCQRError.check(rcqr_read_all(
             pixels.bindMemory(to: UInt8.self).baseAddress, pixels.count, width, height, stride, format, &handle
         ))
         guard let handle else { throw .failure }
-        defer { rcqr_reading_free(handle) }
+        defer { rcqr_readings_free(handle) }
+        var readings: [CodeReading] = []
+        for index in 0 ..< rcqr_readings_count(handle) {
+            guard let item = rcqr_readings_get(handle, index) else { throw .failure }
+            readings.append(try CodeReading(handle: item))
+        }
+        guard !readings.isEmpty else { throw .notFound }
+        return readings
+    }
+
+    private init(handle: OpaquePointer) throws(RCQRError) {
         var details = rcqr_details()
         try RCQRError.check(rcqr_reading_details(handle, &details))
         data = try RCQRError.bytes { rcqr_reading_data(handle, $0) }
@@ -38,29 +48,29 @@ nonisolated struct CodeReading: Equatable, Sendable {
     }
 
     /// Reads a frame of the camera with 32 bits per pixel, blue first.
-    init(frame: CVPixelBuffer) throws(RCQRError) {
+    static func all(frame: CVPixelBuffer) throws(RCQRError) -> [CodeReading] {
         guard CVPixelBufferGetPixelFormatType(frame) == kCVPixelFormatType_32BGRA,
               CVPixelBufferLockBaseAddress(frame, .readOnly) == kCVReturnSuccess
         else { throw .failure }
         defer { CVPixelBufferUnlockBaseAddress(frame, .readOnly) }
         guard let address = CVPixelBufferGetBaseAddress(frame) else { throw .failure }
         let (height, stride) = (CVPixelBufferGetHeight(frame), CVPixelBufferGetBytesPerRow(frame))
-        try self.init(
+        return try all(
             pixels: UnsafeRawBufferPointer(start: address, count: height * stride),
             width: CVPixelBufferGetWidth(frame), height: height, stride: stride, format: RCQR_FORMAT_BGRX
         )
     }
 
     /// Reads an image. What is transparent counts as white, or as black if there is no code then.
-    init(image: CGImage) throws(RCQRError) {
+    static func all(image: CGImage) throws(RCQRError) -> [CodeReading] {
         do throws(RCQRError) {
-            try self.init(image: image, paper: 1)
+            return try all(image: image, paper: 1)
         } catch .notFound where ![.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo) {
-            try self.init(image: image, paper: 0)
+            return try all(image: image, paper: 0)
         }
     }
 
-    private init(image: CGImage, paper: CGFloat) throws(RCQRError) {
+    private static func all(image: CGImage, paper: CGFloat) throws(RCQRError) -> [CodeReading] {
         let (width, height) = (image.width, image.height)
         let info = CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
         guard let space = CGColorSpace(name: CGColorSpace.sRGB),
@@ -75,8 +85,8 @@ nonisolated struct CodeReading: Equatable, Sendable {
         context.fill(area)
         context.draw(image, in: area)
         // The pixels live as long as the context.
-        self = try withExtendedLifetime(context) { () throws(RCQRError) in
-            try CodeReading(
+        return try withExtendedLifetime(context) { () throws(RCQRError) in
+            try all(
                 pixels: UnsafeRawBufferPointer(start: address, count: height * context.bytesPerRow),
                 width: width, height: height, stride: context.bytesPerRow, format: RCQR_FORMAT_RGBX
             )

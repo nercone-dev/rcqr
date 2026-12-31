@@ -3,12 +3,15 @@ from __future__ import annotations
 import math
 import re
 from functools import lru_cache
-from typing import Callable, ClassVar, Dict, Iterable, Iterator, List, Optional, Pattern, Sequence, Tuple
+from typing import Callable, ClassVar, Dict, Iterable, Iterator, List, Optional, Pattern, Sequence, Tuple, TypeVar
 
 from .homography import Homography, Point
 from .luma import Luma
+from .warp import Warp
 from .qrcode import QRCode
 from .raster import RGB, Raster
+
+T = TypeVar("T")
 
 class QRLocation:
     """Where a QR code is in an image: its size in modules, the map from
@@ -84,8 +87,11 @@ class QRLocator:
     CELL: ClassVar[int] = 32
     # Smaller modules, in pixels, cannot be told apart.
     MIN_MODULE: ClassVar[float] = 1.0
-    MAX_FINDERS: ClassVar[int] = 12
-    MAX_TRIPLES: ClassVar[int] = 10
+    # Candidates in reserve for later passes, once the larger symbols are read.
+    GROUP: ClassVar[int] = 36
+    MAX_FINDERS: ClassVar[int] = GROUP * len(THRESHOLDS)
+    MAX_FAILED_WARPS: ClassVar[int] = 6
+    MAX_TRIPLES: ClassVar[int] = 36
     # The most symbols of which one finder pattern is missing.
     MAX_PAIRS: ClassVar[int] = 10
     SCAN_LINES: ClassVar[int] = 400
@@ -143,6 +149,12 @@ class QRLocator:
     @classmethod
     def candidates(cls, raster: Raster) -> Iterator[QRLocation]:
         """The same as locate, with places that are about the same."""
+        for locator, partial in cls.passes(raster):
+            yield from locator.partial_locations() if partial else locator.locations()
+
+    @classmethod
+    def passes(cls, raster: Raster) -> Iterator[Tuple[QRLocator, bool]]:
+        """Each threshold and polarity, first with all three finders, then with two."""
         # An image with less than one pixel per module shows none.
         if min(raster.width, raster.height) < cls.MIN_MODULE * QRCode.MIN_SIZE:
             return
@@ -151,18 +163,18 @@ class QRLocator:
         for threshold in cls.THRESHOLDS:
             for inverted in (False, True):
                 locator = cls(raster, inverted, threshold, luma)
-                yield from locator.locations()
                 if len(locator.finders) >= 2:
                     locators.append(locator)
+                yield locator, False
         for locator in locators:
-            yield from locator.partial_locations()
+            yield locator, True
         # Three finder patterns or more were seen in some rows, but no symbol that can be read.
         hasty = [locator for locator in locators if locator.left_out]
         for locator in hasty:
             locator.search_every_row()
-            yield from locator.locations()
+            yield locator, False
         for locator in hasty:
-            yield from locator.partial_locations()
+            yield locator, True
 
     def tile_limits(self) -> List[int]:
         """For each tile, the luma from which (inverted) or up to which a pixel is dark."""
@@ -332,7 +344,7 @@ class QRLocator:
     def search_every_row(self) -> None:
         """Searches for the finder patterns in every row. Only symbols with
         one that was not found before are looked for from then on."""
-        self.tried = self.finders
+        self.tried = self.finders[:self.GROUP]
         self.finders = self.likeliest(self.merge(self.scan(range(self.luma.height))))
         self.left_out = False
 
@@ -412,20 +424,25 @@ class QRLocator:
     def locations(self) -> Iterator[QRLocation]:
         """Yields the possible places of QR codes of this polarity with three
         finder patterns, the likelier ones first."""
-        finders = self.finders
+        for triple in self.triples():
+            yield from self.fit_both(*triple)
+
+    def triples(self) -> Iterator[Tuple[QRFinder, QRFinder, QRFinder]]:
+        finders = self.finders[:self.GROUP]
+        new = [self.is_new(f) for f in finders]
         triples = []
         for i, corner in enumerate(finders):
             for j, a in enumerate(finders):
                 for k in range(j + 1, len(finders)):
                     b = finders[k]
-                    if i in (j, k) or not any(map(self.is_new, (corner, a, b))):
+                    if i in (j, k) or not (new[i] or new[j] or new[k]):
                         continue
                     score = self.triple_score(corner, a, b)
                     if score is not None:
                         triples.append((score, corner, a, b))
         triples.sort(key=lambda triple: triple[0])
         for _, corner, a, b in triples[:self.MAX_TRIPLES]:
-            yield from self.fit_both(corner, a, b)
+            yield corner, a, b
 
     def partial_locations(self) -> Iterator[QRLocation]:
         """Yields the possible places of QR codes of this polarity of which
@@ -434,17 +451,117 @@ class QRLocator:
         The third one is searched for where the other two and their timing
         patterns place it, and may be covered entirely.
         """
+        for triple in self.partial_triples():
+            for choice in self.uncover(list(triple)):
+                yield from self.fit_both(*choice)
+
+    def partial_triples(self) -> Iterator[Tuple[QRFinder, QRFinder, QRFinder]]:
         triples = []
-        for i, a in enumerate(self.finders):
+        for i, a in enumerate(self.finders[:self.GROUP]):
             for b in self.finders[:i]:
                 if self.is_new(a) or self.is_new(b):
                     triples.extend(self.complete(a, b))
         # Stable: of equal scores, the finder patterns crossed more often come first.
         triples.sort(key=lambda triple: -triple[0])
-        for _, *triple in triples[:self.MAX_PAIRS]:
-            # Only searched for once it is needed, as that takes far longer than the rest.
-            for corner, a, b in self.uncover(triple):
-                yield from self.fit_both(corner, a, b)
+        for _, corner, a, b in triples[:self.MAX_PAIRS]:
+            yield corner, a, b
+
+    @classmethod
+    def read_symbols(cls, raster: Raster, multiple: bool, decode: Callable[[List[List[RGB]], QRLocation], T]) -> List[T]:
+        """Once a symbol is read, skip its finders in all remaining passes.
+        Equal data elsewhere count separately."""
+        readings: List[T] = []
+        known: List[QRLocation] = []
+        occupied: List[QRFinder] = []
+        failed_warps = 0
+        problem = "No symbol found"
+        for locator, partial in cls.passes(raster):
+            locator.finders = [f for f in locator.finders if not any(old.is_near(f) for old in occupied)]
+            for triple in locator.partial_triples() if partial else locator.triples():
+                if any(old.is_near(f) for f in triple for old in occupied):
+                    continue
+                for location, colors in locator.samples(raster, triple, partial, known):
+                    try:
+                        reading = decode(colors, location)
+                    except ValueError as error:
+                        problem = str(error)
+                        continue
+                    break
+                else:
+                    if partial or failed_warps >= cls.MAX_FAILED_WARPS:
+                        continue
+                    try:
+                        bent = locator.bent(raster, *triple)
+                        if bent is None:
+                            continue
+                        location, colors = bent
+                        try:
+                            reading = decode(colors, location)
+                        except ValueError:
+                            mirror = QRLocation(location.size, location.transform.transposed(), location.inverted)
+                            reading = decode([list(column) for column in zip(*colors)], mirror)
+                    except ValueError as error:
+                        failed_warps += 1
+                        problem = str(error)
+                        continue
+                readings.append(reading)
+                if not multiple:
+                    return readings
+                occupied.extend(triple)
+        if not multiple:
+            raise ValueError(problem)
+        return readings
+
+    def samples(self, raster: Raster, triple: Tuple[QRFinder, QRFinder, QRFinder], partial: bool,
+                known: List[QRLocation]) -> Iterator[Tuple[QRLocation, List[List[RGB]]]]:
+        """Sample each distinct projective map once, reusing the mirrored colors."""
+        for choice in self.uncover(list(triple)) if partial else [list(triple)]:
+            last = None
+            for location in self.fit_both(*choice):
+                if any(location.is_near(old) for old in known):
+                    continue
+                known.append(location)
+                if last is not None and location.mirrors(last):
+                    colors = [list(column) for column in zip(*colors)]
+                else:
+                    try:
+                        colors = self.sample(raster, location)
+                    except ValueError:
+                        continue
+                last = location
+                yield location, colors
+
+    def bent(self, raster: Raster, corner: QRFinder, a: QRFinder, b: QRFinder) -> Optional[Tuple[QRLocation, List[List[RGB]]]]:
+        """Trace local module boundaries only with convincing finder patterns."""
+        turn = (a.x - corner.x) * (b.y - corner.y) - (a.y - corner.y) * (b.x - corner.x)
+        right, bottom = (a, b) if turn > 0 else (b, a)
+        dimensions = self.dimensions(corner, right, bottom)
+        if dimensions is None:
+            return None
+        version = dimensions[0]
+        size = QRCode.size_of(version)
+        u, v = [((f.x - corner.x) / (size - 7), (f.y - corner.y) / (size - 7)) for f in (right, bottom)]
+        origin = corner.x - 3.5 * (u[0] + v[0]), corner.y - 3.5 * (u[1] + v[1])
+        affine = Homography.from_axes(origin, u, v)
+        far = size - 3.5
+        centers = [(3.5, 3.5), (far, 3.5), (3.5, far)]
+        dark = self.darkness(affine)
+        if sum(self.matches(dark, x, y, self.FINDER, 0) for x, y in centers) < 3 * 68:
+            return None
+        expected = (far - 3, far - 3)
+        if version > 1:
+            found = self.pattern(affine, expected, self.ALIGNMENT, 23, min(10, max(4, size // 8)))
+            if found is None:
+                return None
+            alignment = found[0]
+        else:
+            if self.timing_score(size, affine) < 0.7:
+                return None
+            alignment = affine.apply(*expected)
+        warp = Warp(size, affine, alignment)
+        corners = [(0, 0), (size, 0), (0, size), (size, size)]
+        transform = Homography.from_points(corners, [warp.project(x, y) for x, y in corners])
+        return QRLocation(size, transform, self.inverted), warp.sample(raster, self.luma, self.inverted)
 
     def fit_both(self, corner: QRFinder, a: QRFinder, b: QRFinder) -> Iterator[QRLocation]:
         """Yields the symbols with these finder patterns: the corner, and the
@@ -549,13 +666,13 @@ class QRLocator:
         lengths = math.hypot(ax, ay), math.hypot(bx, by)
         modules = [corner.module, a.module, b.module]
         # 14 modules at least, which look like 9.9 at 45 degrees.
-        if min(lengths) < 9 * min(modules) or max(modules) > 2 * min(modules):
+        if min(lengths) < 9 * min(modules) or max(modules) > 4.5 * min(modules):
             return None
         cosine = abs(ax * bx + ay * by) / (lengths[0] * lengths[1])
         ratio = max(lengths) / min(lengths)
-        if cosine > 0.4 or ratio > 1.8:
+        if cosine > 0.8 or ratio > 3.5:
             return None
-        return cosine + (ratio - 1) + (max(modules) / min(modules) - 1)
+        return cosine + (ratio - 1) + (max(modules) / min(modules) - 1) + sum(lengths) / (160 * min(modules))
 
     def span(self, finder: QRFinder, target: QRFinder) -> float:
         """The module size of finder along the line to target."""
@@ -612,6 +729,69 @@ class QRLocator:
 
     def fit(self, corner: QRFinder, right: QRFinder, bottom: QRFinder) -> Iterator[QRLocation]:
         """Yields the symbols with these finder patterns, by how well their timing patterns match."""
+        yield from self.planar(corner, right, bottom)
+        if corner.hits and right.hits and bottom.hits:
+            try:
+                yield from self.perspective(corner, right, bottom)
+            except ValueError:
+                return
+
+    def dimensions(self, corner: QRFinder, right: QRFinder, bottom: QRFinder) -> Optional[Tuple[int, float, float]]:
+        # On a projected line the derivative varies as the inverse square of
+        # the denominator. Its geometric mean at the ends is the secant slope.
+        def side(other: QRFinder) -> Tuple[float, float]:
+            near, far = self.span(corner, other), self.span(other, corner)
+            return corner.distance(other) / math.sqrt(near * far), math.sqrt(near / far)
+
+        width, u = side(right)
+        height, v = side(bottom)
+        estimate = (width + height) / 2
+        if estimate + 7 > self.MAX_ESTIMATE or abs(width - height) > 0.25 * estimate:
+            return None
+        return math.floor((estimate - 10) / 4 + 0.5), u, v
+
+    def perspective(self, corner: QRFinder, right: QRFinder, bottom: QRFinder) -> Iterator[QRLocation]:
+        """Use the change in scale between finders to predict the fourth corner."""
+        dimensions = self.dimensions(corner, right, bottom)
+        if dimensions is None:
+            return
+        nearest, u, v = dimensions
+        for version in (nearest, nearest - 1, nearest + 1):
+            if not QRCode.MIN_VERSION <= version <= QRCode.MAX_VERSION:
+                continue
+            size = QRCode.size_of(version)
+            far = size - 3.5
+            source = [(3.5, 3.5), (far, 3.5), (3.5, far), (far, far)]
+            target = [(f.x, f.y) for f in (corner, right, bottom)]
+            # The denominator must stay positive even at the outer corners.
+            if u + v < 1.3:
+                continue
+            for step in range(2):
+                x, y = target[0]
+                last = (x + (u * (target[1][0] - x) + v * (target[2][0] - x)) / (u + v - 1),
+                        y + (u * (target[1][1] - y) + v * (target[2][1] - y)) / (u + v - 1))
+                transform = Homography.from_points(source, target + [last])
+                dark = self.darkness(transform)
+                if step == 0:
+                    # The midpoint of a projected finder is biased towards
+                    # the camera. Recenter it in module coordinates.
+                    target = [transform.apply(a + self.offset(dark, a, b, 1, 0, 3),
+                                              b + self.offset(dark, a, b, 0, 1, 3)) for a, b in source[:3]]
+            if sum(self.matches(dark, x, y, self.FINDER, 0) for x, y in source[:3]) < 3 * self.FINDER_MATCHES:
+                continue
+            if self.timing_score(size, transform) < 0.63:
+                continue
+            if version > 1:
+                expected = (size - 6.5, size - 6.5)
+                found = self.pattern(transform, expected, self.ALIGNMENT, self.ALIGNMENT_MATCHES, max(3, size // 12))
+                if found is not None:
+                    transform = Homography.from_points(source[:3] + [expected], target + [found[0]])
+            else:
+                transform = self.settle(source, target + [last], size)
+            if self.timing_score(size, transform) >= 0.7:
+                yield QRLocation(size, transform, self.inverted)
+
+    def planar(self, corner: QRFinder, right: QRFinder, bottom: QRFinder) -> Iterator[QRLocation]:
         estimate = 0.0
         for other in (right, bottom):
             module = (self.span(corner, other) + self.span(other, corner)) / 2

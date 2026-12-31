@@ -9,6 +9,10 @@ use crate::{Bytes, Status};
 #[derive(Debug)]
 pub struct Reading(RCQR1Reading);
 
+/// An owning collection. Individual readings borrowed from it are stable
+/// until the caller frees the entire collection.
+pub struct Readings(Vec<Reading>);
+
 /// `rcqr_details`
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
@@ -46,6 +50,97 @@ impl TryFrom<&RCQR1Reading> for Details {
 }
 
 /// # Safety
+/// The bytes must be readable and unchanged for this call, or pixels NULL.
+unsafe fn image(
+    pixels: *const u8,
+    length: usize,
+    width: usize,
+    height: usize,
+    stride: usize,
+    format: u32,
+) -> Result<Raster, Status> {
+    if pixels.is_null() || length > isize::MAX as usize {
+        return Err(Status::InvalidArgument);
+    }
+    let format = match format {
+        0 => PixelFormat::Gray,
+        1 => PixelFormat::RGB,
+        2 => PixelFormat::RGBA,
+        3 => PixelFormat::RGBX,
+        4 => PixelFormat::BGRA,
+        5 => PixelFormat::BGRX,
+        _ => return Err(Status::InvalidArgument),
+    };
+    if width
+        .checked_mul(height)
+        .is_none_or(|n| n > Raster::MAX_PIXELS)
+    {
+        return Err(Status::TooLarge);
+    }
+    // SAFETY: as the caller promises.
+    let pixels = unsafe { slice::from_raw_parts(pixels, length) };
+    let raster = Raster::from_pixels(width, height, stride, format, pixels)?;
+    Ok(raster)
+}
+
+/// # Safety
+/// As for `rcqr_read`. The caller owns the collection returned through `out`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rcqr_read_all(
+    pixels: *const u8,
+    length: usize,
+    width: usize,
+    height: usize,
+    stride: usize,
+    format: u32,
+    out: *mut *mut Readings,
+) -> Status {
+    Status::of(|| {
+        if out.is_null() {
+            return Err(Status::InvalidArgument);
+        }
+        // SAFETY: as the caller promises.
+        let raster = unsafe { image(pixels, length, width, height, stride, format) }?;
+        let readings = RCQR::read_all(&raster)?.into_iter().map(Reading).collect();
+        // SAFETY: out is not NULL, so valid.
+        unsafe { out.write(Box::into_raw(Box::new(Readings(readings)))) };
+        Ok(())
+    })
+}
+
+/// # Safety
+/// `readings` is NULL or a live collection.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rcqr_readings_count(readings: *const Readings) -> usize {
+    // SAFETY: as the caller promises.
+    unsafe { readings.as_ref() }.map_or(0, |list| list.0.len())
+}
+
+/// # Safety
+/// `readings` is NULL or a live collection. The result may be used only
+/// while the collection lives and must not be freed separately.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rcqr_readings_get(
+    readings: *const Readings,
+    index: usize,
+) -> *const Reading {
+    // SAFETY: as the caller promises.
+    unsafe { readings.as_ref() }
+        .and_then(|list| list.0.get(index))
+        .map_or(std::ptr::null(), std::ptr::from_ref)
+}
+
+/// # Safety
+/// `readings` is NULL or owned by the caller. No borrows may remain.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rcqr_readings_free(readings: *mut Readings) {
+    if !readings.is_null() {
+        // SAFETY: allocated by rcqr_read_all, exclusively owned by the caller.
+        drop(unsafe { Box::from_raw(readings) });
+    }
+}
+
+/// # Safety
 ///
 /// `pixels` is NULL or has `length` bytes, which do not change meanwhile, and
 /// `out` is NULL or valid for writing.
@@ -60,27 +155,11 @@ pub unsafe extern "C" fn rcqr_read(
     out: *mut *mut Reading,
 ) -> Status {
     Status::of(|| {
-        if pixels.is_null() || length > isize::MAX as usize || out.is_null() {
+        if out.is_null() {
             return Err(Status::InvalidArgument);
         }
-        let format = match format {
-            0 => PixelFormat::Gray,
-            1 => PixelFormat::RGB,
-            2 => PixelFormat::RGBA,
-            3 => PixelFormat::RGBX,
-            4 => PixelFormat::BGRA,
-            5 => PixelFormat::BGRX,
-            _ => return Err(Status::InvalidArgument),
-        };
-        if width
-            .checked_mul(height)
-            .is_none_or(|n| n > Raster::MAX_PIXELS)
-        {
-            return Err(Status::TooLarge);
-        }
         // SAFETY: as the caller promises.
-        let pixels = unsafe { slice::from_raw_parts(pixels, length) };
-        let raster = Raster::from_pixels(width, height, stride, format, pixels)?;
+        let raster = unsafe { image(pixels, length, width, height, stride, format) }?;
         let reading = RCQR::read(&raster).map_err(|error| match error {
             // Whatever else is wrong with a symbol, there is none that can be read.
             _ if error.is_of_device() => Status::from(error),

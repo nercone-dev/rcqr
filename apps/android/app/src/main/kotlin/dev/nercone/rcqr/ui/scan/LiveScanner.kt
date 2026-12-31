@@ -63,7 +63,6 @@ fun LiveScanner(
 ) {
     val outline: Outline? by model.outline.collectAsStateWithLifecycle()
     val result: ScanResult? by model.result.collectAsStateWithLifecycle()
-    val still: Still? by model.still.collectAsStateWithLifecycle()
     val isPicking: Boolean by model.isPicking.collectAsStateWithLifecycle()
     val isReadingPhoto: Boolean by model.isReadingPhoto.collectAsStateWithLifecycle()
     var camera: Camera? by remember { mutableStateOf(null) }
@@ -87,7 +86,6 @@ fun LiveScanner(
                 )
             }
         }
-        still?.let { StillView(it) }
         camera?.let { running ->
             Observe(running.cameraInfo.cameraState) { state: CameraState -> problem = CameraProblem.of(state) }
             LaunchedEffect(running) {

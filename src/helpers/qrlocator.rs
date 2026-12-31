@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
+use super::warp::Warp;
 use crate::error::Error;
 use crate::helpers::{Grid, Homography, Luma, Mirrored, Point, Processor, QRCode, RGB, Raster};
 use crate::kernels::QRLocatorKernels;
@@ -292,8 +293,12 @@ impl QRLocator {
     const RUNS: usize = 1 << 14;
     /// Smaller modules, in pixels, cannot be told apart.
     pub const MIN_MODULE: f64 = 1.0;
-    pub const MAX_FINDERS: usize = 12;
-    pub const MAX_TRIPLES: usize = 10;
+    /// Keep some candidates in reserve. As symbols are read, their finders
+    /// drop out and the next threshold can consider the smaller ones.
+    pub const MAX_FINDERS: usize = Self::GROUP * Self::THRESHOLDS.len();
+    const GROUP: usize = 36;
+    const MAX_FAILED_WARPS: usize = 6;
+    pub const MAX_TRIPLES: usize = 36;
     /// The most symbols of which one finder pattern is missing.
     pub const MAX_PAIRS: usize = 10;
     pub const SCAN_LINES: usize = 400;
@@ -355,6 +360,7 @@ impl QRLocator {
         let found = Self::merge(&self.scan(search, 1, false)?);
         self.left_out = false;
         self.tried = std::mem::replace(&mut self.finders, Self::likeliest(found));
+        self.tried.truncate(Self::GROUP);
         Ok(self)
     }
 
@@ -372,6 +378,34 @@ impl QRLocator {
     pub fn locate(
         raster: &Raster,
     ) -> Result<impl Iterator<Item = Result<QRLocation, Error>> + use<>, Error> {
+        let mut known: Vec<QRLocation> = Vec::new();
+        let places = Self::passes(raster)?.flat_map(
+            |pass| -> Box<dyn Iterator<Item = Result<QRLocation, Error>>> {
+                match pass {
+                    Ok((locator, true)) => Box::new(locator.into_partial_locations()),
+                    Ok((locator, false)) => Box::new(locator.into_locations()),
+                    Err(e) => Box::new(std::iter::once(Err(e))),
+                }
+            },
+        );
+        let places = places.filter(move |location| {
+            let Ok(location) = location else {
+                return true;
+            };
+            let new = !known.iter().any(|other| location.is_near(other));
+            if new {
+                known.push(*location);
+            }
+            new
+        });
+        let mut failed = false;
+        Ok(places.take_while(move |location| !std::mem::replace(&mut failed, location.is_err())))
+    }
+
+    /// Each threshold and polarity, first with all three finders, then with two.
+    fn passes(
+        raster: &Raster,
+    ) -> Result<impl Iterator<Item = Result<(Self, bool), Error>> + use<>, Error> {
         let luma = Arc::new(raster.to_luma()?);
         let search = QRSearch::new(Processor::shared()?, &luma)?;
         let luma_side = luma.width().min(luma.height());
@@ -388,18 +422,16 @@ impl QRLocator {
         // Those with which covered symbols are still to be looked for, and those that left out rows.
         let mut locators: Vec<QRLocator> = Vec::new();
         let mut hasty: Vec<QRLocator> = Vec::new();
-        let mut known: Vec<QRLocation> = Vec::new();
+
         let places = steps.flat_map(
-            move |step| -> Box<dyn Iterator<Item = Result<QRLocation, Error>>> {
+            move |step| -> Box<dyn Iterator<Item = Result<(Self, bool), Error>>> {
                 let locator = match step {
                     QRStep::Whole(threshold, inverted) => {
                         Self::with_search(luma.clone(), inverted, threshold, &search)
                     }
                     QRStep::Covered => {
                         let locators = std::mem::take(&mut locators);
-                        return Box::new(
-                            locators.into_iter().flat_map(Self::into_partial_locations),
-                        );
+                        return Box::new(locators.into_iter().map(|locator| Ok((locator, true))));
                     }
                     QRStep::Others(number) => match hasty.get(number) {
                         Some(locator) => locator.clone().with_every_row(&search),
@@ -416,21 +448,290 @@ impl QRLocator {
                 if locator.left_out {
                     hasty.push(locator.clone());
                 }
-                Box::new(locator.into_locations())
+                Box::new(std::iter::once(Ok((locator, false))))
             },
         );
-        let places = places.filter(move |location| {
-            let Ok(location) = location else {
-                return true;
-            };
-            let new = !known.iter().any(|other| location.is_near(other));
-            if new {
-                known.push(*location);
+        Ok(places)
+    }
+
+    /// Stop trying alternate thresholds, mirror images and covered corners
+    /// for finders that already yielded a symbol. Equal data elsewhere count.
+    pub(crate) fn read_symbols<T>(
+        raster: &Raster,
+        all: bool,
+        decode: impl Fn(&Grid<RGB>, QRLocation) -> Result<T, Error>,
+    ) -> Result<Vec<T>, Error> {
+        let mut readings = Vec::new();
+        let mut occupied: Vec<QRFinder> = Vec::new();
+        let mut known: Vec<QRLocation> = Vec::new();
+        let mut problem = Error::NotFound;
+        let mut failed_warps = 0;
+        for pass in Self::passes(raster)? {
+            let (mut locator, partial) = pass?;
+            locator
+                .finders
+                .retain(|f| !occupied.iter().any(|old| old.is_near(f)));
+            if locator.finders.len() < if partial { 2 } else { 3 } {
+                continue;
             }
-            new
-        });
-        let mut failed = false;
-        Ok(places.take_while(move |location| !std::mem::replace(&mut failed, location.is_err())))
+            let triples = if partial {
+                locator.partial_triples()?
+            } else {
+                locator.triples()
+            };
+            let locator = Arc::new(locator);
+            for triple in triples {
+                if triple
+                    .iter()
+                    .any(|f| occupied.iter().any(|old| old.is_near(f)))
+                {
+                    continue;
+                }
+                let mut try_colors = |colors: &Grid<RGB>, location| match decode(colors, location) {
+                    Ok(reading) => Ok(Some(reading)),
+                    Err(e) if e.is_of_device() => Err(e),
+                    Err(e) => {
+                        problem = e;
+                        Ok(None)
+                    }
+                };
+                let mut result = None;
+                let options = if partial {
+                    locator.uncover(triple)?
+                } else {
+                    vec![triple]
+                };
+                'attempts: for choice in options {
+                    let mut last: Option<(QRLocation, Grid<RGB>)> = None;
+                    for location in locator.clone().fit_both(choice) {
+                        let location = location?;
+                        if known.iter().any(|other| location.is_near(other)) {
+                            continue;
+                        }
+                        known.push(location);
+                        let colors = match last.take() {
+                            Some((other, colors)) if location.mirrors(&other) => {
+                                Self::transpose(&colors)
+                            }
+                            _ => match Self::sample(raster, &location) {
+                                Ok(colors) => colors,
+                                Err(e) if e.is_of_device() => return Err(e),
+                                Err(_) => continue,
+                            },
+                        };
+                        result = try_colors(&colors, location)?;
+                        if result.is_some() {
+                            break 'attempts;
+                        }
+                        last = Some((location, colors));
+                    }
+                }
+                if result.is_none() && !partial && failed_warps < Self::MAX_FAILED_WARPS {
+                    match locator.bent(raster, triple) {
+                        Ok(Some((location, colors))) => {
+                            result = try_colors(&colors, location)?;
+                            if result.is_none() {
+                                let mirror = QRLocation {
+                                    transform: location.transform.transposed(),
+                                    ..location
+                                };
+                                result = try_colors(&Self::transpose(&colors), mirror)?;
+                            }
+                            failed_warps += usize::from(result.is_none());
+                        }
+                        Err(e) if e.is_of_device() => return Err(e),
+                        _ => {}
+                    }
+                }
+                if let Some(reading) = result {
+                    readings.push(reading);
+                    if !all {
+                        return Ok(readings);
+                    }
+                    occupied.extend(triple);
+                }
+            }
+        }
+        if !all {
+            return Err(problem);
+        }
+        Ok(readings)
+    }
+
+    fn transpose(colors: &Grid<RGB>) -> Grid<RGB> {
+        Grid::from_fn(colors.size(), |row, column| colors[(column, row)])
+    }
+
+    /// A crease can move whole rows off the timing pattern of any single
+    /// projective map. Require three convincing finders and a fourth anchor
+    /// before tracing local module boundaries.
+    fn bent(
+        &self,
+        raster: &Raster,
+        [corner, a, b]: [QRFinder; 3],
+    ) -> Result<Option<(QRLocation, Grid<RGB>)>, Error> {
+        let turn = (a.x - corner.x) * (b.y - corner.y) - (a.y - corner.y) * (b.x - corner.x);
+        let (right, bottom) = if turn > 0.0 { (a, b) } else { (b, a) };
+        let Some((version, _, _)) = self.dimensions(&corner, &right, &bottom) else {
+            return Ok(None);
+        };
+        let Ok(size) = QRCode::size_of(version as usize) else {
+            return Ok(None);
+        };
+        let length = (size - 7) as f64;
+        let step = |f: QRFinder| ((f.x - corner.x) / length, (f.y - corner.y) / length);
+        let (u, v) = (step(right), step(bottom));
+        let origin = (corner.x - 3.5 * (u.0 + v.0), corner.y - 3.5 * (u.1 + v.1));
+        let affine = Homography::from_axes(origin, u, v);
+        let far = size as f64 - 3.5;
+        let centers = [(3.5, 3.5), (far, 3.5), (3.5, far)];
+        let (points, expected) = Self::squares(&Self::FINDER);
+        let scores = self.agreeing(&[affine], &centers, &points, &expected, 0)?;
+        if scores.iter().flatten().sum::<usize>() < 3 * 68 {
+            return Ok(None);
+        }
+        let align = far - 3.0;
+        let expected = (align, align);
+        let alignment = if version > 1 {
+            let pattern = QRPattern {
+                rings: &Self::ALIGNMENT,
+                least: 23,
+                expected,
+                reach: (size / 8).clamp(4, 10) as i32,
+            };
+            let Some(found) = self.pattern(&affine, &pattern)? else {
+                return Ok(None);
+            };
+            found
+        } else {
+            if self.timing_score(size, &affine)? < 0.7 {
+                return Ok(None);
+            }
+            affine.apply(align, align)?
+        };
+        let warp = Warp::new(size, affine, alignment)?;
+        let side = size as f64;
+        let corners = [(0.0, 0.0), (side, 0.0), (0.0, side), (side, side)];
+        let mut target = corners;
+        for p in &mut target {
+            *p = warp.project(p.0, p.1)?;
+        }
+        let transform = Homography::from_points(&corners, &target)?;
+        let location = QRLocation {
+            size,
+            transform,
+            inverted: self.inverted,
+        };
+        Ok(Some((
+            location,
+            warp.sample(raster, &self.luma, self.inverted)?,
+        )))
+    }
+
+    /// On a projected line the derivative varies as the inverse square of
+    /// the denominator. Its geometric mean at the ends is the secant slope.
+    fn dimensions(
+        &self,
+        corner: &QRFinder,
+        right: &QRFinder,
+        bottom: &QRFinder,
+    ) -> Option<(i32, f64, f64)> {
+        let side = |other: &QRFinder| {
+            let near = self.span(corner, other);
+            let far = self.span(other, corner);
+            (
+                corner.distance(other) / (near * far).sqrt(),
+                (near / far).sqrt(),
+            )
+        };
+        let (width, u) = side(right);
+        let (height, v) = side(bottom);
+        let estimate = (width + height) / 2.0;
+        if estimate + 7.0 > Self::MAX_ESTIMATE || (width - height).abs() > 0.25 * estimate {
+            return None;
+        }
+        Some((((estimate - 10.0) / 4.0 + 0.5).floor() as i32, u, v))
+    }
+
+    /// Use the change in scale between finders to predict the fourth corner.
+    fn perspective(
+        &self,
+        corner: QRFinder,
+        right: QRFinder,
+        bottom: QRFinder,
+    ) -> Result<Vec<QRLocation>, Error> {
+        let mut places = Vec::new();
+        if [corner, right, bottom].iter().any(|f| f.hits == 0) {
+            return Ok(places);
+        }
+        let Some((nearest, u, v)) = self.dimensions(&corner, &right, &bottom) else {
+            return Ok(places);
+        };
+        // Keep the denominator positive even at the outer corners.
+        if u + v < 1.3 {
+            return Ok(places);
+        }
+        for version in [nearest, nearest - 1, nearest + 1] {
+            let Ok(size) = QRCode::size_of(version as usize) else {
+                continue;
+            };
+            let far = size as f64 - 3.5;
+            let mut source = [(3.5, 3.5), (far, 3.5), (3.5, far), (far, far)];
+            let mut target = [
+                (corner.x, corner.y),
+                (right.x, right.y),
+                (bottom.x, bottom.y),
+                (0.0, 0.0),
+            ];
+            let project = |target: &mut [Point; 4]| {
+                let (x, y) = target[0];
+                target[3] = (
+                    x + (u * (target[1].0 - x) + v * (target[2].0 - x)) / (u + v - 1.0),
+                    y + (u * (target[1].1 - y) + v * (target[2].1 - y)) / (u + v - 1.0),
+                );
+                Homography::from_points(&source, target)
+            };
+            let initial = project(&mut target)?;
+            // The midpoint of a projected finder is biased towards the camera.
+            // Recenter it in module coordinates.
+            for (&point, place) in source[..3].iter().zip(&mut target) {
+                let x = point.0 + self.offset(&initial, point, (1.0, 0.0), 3.0)?;
+                let y = point.1 + self.offset(&initial, point, (0.0, 1.0), 3.0)?;
+                *place = initial.apply(x, y)?;
+            }
+            let mut transform = project(&mut target)?;
+            let (points, expected) = Self::squares(&Self::FINDER);
+            let matches = self.agreeing(&[transform], &source[..3], &points, &expected, 0)?;
+            if matches.iter().flatten().sum::<usize>() < 3 * Self::FINDER_MATCHES
+                || self.timing_score(size, &transform)? < 0.63
+            {
+                continue;
+            }
+            if version > 1 {
+                let expected = (size as f64 - 6.5, size as f64 - 6.5);
+                let pattern = QRPattern {
+                    rings: &Self::ALIGNMENT,
+                    least: Self::ALIGNMENT_MATCHES,
+                    expected,
+                    reach: (size / 12).max(3) as i32,
+                };
+                if let Some(found) = self.pattern(&transform, &pattern)? {
+                    source[3] = expected;
+                    target[3] = found;
+                    transform = Homography::from_points(&source, &target)?;
+                }
+            } else {
+                transform = self.settle(&source, &target, size)?;
+            }
+            if self.timing_score(size, &transform)? >= 0.7 {
+                places.push(QRLocation {
+                    size,
+                    transform,
+                    inverted: self.inverted,
+                });
+            }
+        }
+        Ok(places)
     }
 
     /// For each tile, the luma from which (inverted) or up to which a pixel is dark.
@@ -737,11 +1038,20 @@ impl QRLocator {
     /// Yields the possible places of QR codes of this polarity with three
     /// finder patterns, the likelier ones first.
     pub fn into_locations(self) -> impl Iterator<Item = Result<QRLocation, Error>> {
-        let new: Vec<bool> = self.finders.iter().map(|f| self.is_new(f)).collect();
+        let triples = self.triples();
+        let locator = Arc::new(self);
+        triples
+            .into_iter()
+            .flat_map(move |triple| locator.clone().fit_both(triple))
+    }
+
+    fn triples(&self) -> Vec<[QRFinder; 3]> {
+        let finders = &self.finders[..self.finders.len().min(Self::GROUP)];
+        let new: Vec<bool> = finders.iter().map(|f| self.is_new(f)).collect();
         let mut triples = Vec::new();
-        for (i, &corner) in self.finders.iter().enumerate() {
-            for (j, &a) in self.finders.iter().enumerate() {
-                for (k, &b) in self.finders.iter().enumerate().skip(j + 1) {
+        for (i, &corner) in finders.iter().enumerate() {
+            for (j, &a) in finders.iter().enumerate() {
+                for (k, &b) in finders.iter().enumerate().skip(j + 1) {
                     if i == j || i == k || ![i, j, k].into_iter().any(|i| new[i]) {
                         continue;
                     }
@@ -753,10 +1063,7 @@ impl QRLocator {
         }
         triples.sort_by(|a, b| a.0.total_cmp(&b.0));
         triples.truncate(Self::MAX_TRIPLES);
-        let locator = Arc::new(self);
-        triples
-            .into_iter()
-            .flat_map(move |(_, triple)| locator.clone().fit_both(triple))
+        triples.into_iter().map(|(_, triple)| triple).collect()
     }
 
     /// Yields the possible places of QR codes of this polarity of which only
@@ -788,7 +1095,7 @@ impl QRLocator {
     fn partial_triples(&self) -> Result<Vec<[QRFinder; 3]>, Error> {
         let mut pairs = Vec::new();
         let mut axes = Vec::new();
-        for (i, a) in self.finders.iter().enumerate() {
+        for (i, a) in self.finders.iter().take(Self::GROUP).enumerate() {
             for b in &self.finders[..i] {
                 if !self.is_new(a) && !self.is_new(b) {
                     continue;
@@ -821,7 +1128,17 @@ impl QRLocator {
     ) -> impl Iterator<Item = Result<QRLocation, Error>> {
         let turn = (a.x - corner.x) * (b.y - corner.y) - (a.y - corner.y) * (b.x - corner.x);
         let (right, bottom) = if turn > 0.0 { (a, b) } else { (b, a) };
-        let mut fits = self.clone().fit(corner, right, bottom);
+        let projection = self.clone();
+        let perspective =
+            std::iter::once_with(
+                move || match projection.perspective(corner, right, bottom) {
+                    Ok(places) => places.into_iter().map(Ok).collect::<Vec<_>>(),
+                    Err(e) if e.is_of_device() => vec![Err(e)],
+                    Err(_) => Vec::new(),
+                },
+            )
+            .flatten();
+        let mut fits = self.clone().fit(corner, right, bottom).chain(perspective);
         let mut found = VecDeque::new();
         // Only moved if the places as they are cannot be read.
         let places = std::iter::from_fn(move || match fits.next() {
@@ -965,15 +1282,21 @@ impl QRLocator {
         let least = corner.module.min(a.module).min(b.module);
         let most = corner.module.max(a.module).max(b.module);
         // 14 modules at least, which look like 9.9 at 45 degrees.
-        if lengths.0.min(lengths.1) < 9.0 * least || most > 2.0 * least {
+        if lengths.0.min(lengths.1) < 9.0 * least || most > 4.5 * least {
             return None;
         }
         let cosine = (ax * bx + ay * by).abs() / (lengths.0 * lengths.1);
         let ratio = lengths.0.max(lengths.1) / lengths.0.min(lengths.1);
-        if cosine > 0.4 || ratio > 1.8 {
+        if cosine > 0.8 || ratio > 3.5 {
             return None;
         }
-        Some(cosine + (ratio - 1.0) + (most / least - 1.0))
+        // Nearby finders are more likely to belong together on a sheet of codes.
+        Some(
+            cosine
+                + (ratio - 1.0)
+                + (most / least - 1.0)
+                + (lengths.0 + lengths.1) / (160.0 * least),
+        )
     }
 
     /// The module size of `finder` along the line to `target`.

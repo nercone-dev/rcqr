@@ -16,8 +16,8 @@ nonisolated final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         case trouble(Trouble)
         /// Whether the light is on.
         case torch(Bool)
-        /// What a frame showed, `nil` for nothing.
-        case sight(Sight?)
+        /// What a frame showed, empty for nothing.
+        case sight([Sight])
     }
 
     /// Why the camera does not work.
@@ -212,13 +212,15 @@ nonisolated final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     /// Reads a frame if somebody waits for what it shows.
     func process(_ frame: CVPixelBuffer) {
         guard let handler = handler.withLock({ $0 }) else { return }
-        handler.run(.sight(Self.sight(of: frame)))
+        handler.run(.sight(Self.sights(of: frame)))
     }
 
-    static func sight(of frame: CVPixelBuffer) -> Sight? {
-        guard let reading = try? CodeReading(frame: frame) else { return nil }
+    static func sights(of frame: CVPixelBuffer) -> [Sight] {
+        guard let readings = try? CodeReading.all(frame: frame) else { return [] }
         let width = CGFloat(CVPixelBufferGetWidth(frame))
         let height = CGFloat(CVPixelBufferGetHeight(frame))
-        return Sight(reading: reading, corners: reading.corners.map { CGPoint(x: $0.x / width, y: $0.y / height) })
+        return readings.map { reading in
+            Sight(reading: reading, corners: reading.corners.map { CGPoint(x: $0.x / width, y: $0.y / height) })
+        }
     }
 }

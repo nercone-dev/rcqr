@@ -30,7 +30,7 @@ struct ScanView: View {
         NavigationStack {
             content
                 .overlay {
-                    if let image = scanner.found?.image { StillView(image: image) }
+                    if let image = scanner.found?.image { StillView(image: image, selected: scanner.selected) }
                 }
                 .navigationTitle("Scan")
                 .navigationBarTitleDisplayMode(.inline)
@@ -61,7 +61,7 @@ struct ScanView: View {
         }
         .sensoryFeedback(.success, trigger: scanner.found?.id) { _, id in id != nil }
         .sheet(item: $scanner.found) { found in
-            ReadingView(reading: found.reading, colors: colors) { text in
+            ReadingSheet(readings: found.readings, selected: $scanner.selected, colors: colors) { text in
                 scanner.found = nil
                 use(text)
             }
@@ -133,14 +133,15 @@ struct ScanView: View {
     }
 
     private var live: some View {
-        CameraPreview(camera: scanner.camera, corners: scanner.sight?.corners ?? [], isRunning: scanner.state == .running)
+        CameraPreview(camera: scanner.camera, outlines: scanner.sights.map(\.corners),
+                      selected: scanner.found?.image == nil ? scanner.selected : nil, isRunning: scanner.state == .running)
             .ignoresSafeArea()
             .accessibilityElement()
             .accessibilityLabel("Camera")
             .overlay(alignment: .bottom) {
                 if scanner.found == nil, !scanner.isReading {
                     Group {
-                        if scanner.sight != nil {
+                        if !scanner.sights.isEmpty {
                             Button("Show result") { scanner.showAgain() }
                                 .prominentAction()
                                 .controlSize(.large)

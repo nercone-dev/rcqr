@@ -4,7 +4,8 @@ import SwiftUI
 /// What the camera sees, with an outline around the code that was found.
 struct CameraPreview: UIViewRepresentable {
     let camera: Camera
-    let corners: [CGPoint]
+    let outlines: [[CGPoint]]
+    let selected: Int?
     /// The picture has no connection to turn before the camera runs.
     let isRunning: Bool
 
@@ -13,8 +14,12 @@ struct CameraPreview: UIViewRepresentable {
     }
 
     func updateUIView(_ view: PreviewView, context: Context) {
-        view.show(corners)
         if isRunning { view.rotate() }
+        if let selected, outlines.indices.contains(selected) {
+            view.show([outlines[selected]])
+        } else {
+            view.show(outlines)
+        }
     }
 
     final class PreviewView: UIView {
@@ -22,6 +27,8 @@ struct CameraPreview: UIViewRepresentable {
         // A line in the accent color with a white edge, which is seen on every picture.
         private let edge: CAShapeLayer = CAShapeLayer()
         private let outline: CAShapeLayer = CAShapeLayer()
+        private var groups: [[CGPoint]] = []
+        private var numbers: [CATextLayer] = []
         private var coordinator: AVCaptureDevice.RotationCoordinator?
         private var observation: NSKeyValueObservation?
 
@@ -63,6 +70,7 @@ struct CameraPreview: UIViewRepresentable {
             edge.frame = bounds
             outline.frame = bounds
             rotate()
+            show(groups)
         }
 
         func rotate() {
@@ -72,16 +80,38 @@ struct CameraPreview: UIViewRepresentable {
             connection.videoRotationAngle = angle
         }
 
-        /// Draws around `corners`, which are from (0, 0) to (1, 1) as the camera sees them.
-        func show(_ corners: [CGPoint]) {
-            guard let preview, !corners.isEmpty else {
-                edge.path = nil
-                outline.path = nil
-                return
+        /// Points are normalized as the camera sees them.
+        func show(_ groups: [[CGPoint]]) {
+            self.groups = groups
+            guard let preview else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
+            let count = groups.count > 1 ? groups.count : 0
+            while numbers.count > count { numbers.removeLast().removeFromSuperlayer() }
+            while numbers.count < count {
+                let label = CATextLayer()
+                label.string = String(numbers.count + 1)
+                label.contentsScale = traitCollection.displayScale
+                label.foregroundColor = UIColor.white.cgColor
+                label.backgroundColor = UIColor(resource: .prominentButton).cgColor
+                label.fontSize = 21
+                label.alignmentMode = .center
+                label.bounds = CGRect(x: 0, y: 0, width: 32, height: 32)
+                label.cornerRadius = 16
+                layer.addSublayer(label)
+                numbers.append(label)
             }
             let path = CGMutablePath()
-            path.addLines(between: corners.map { preview.layerPointConverted(fromCaptureDevicePoint: $0) })
-            path.closeSubpath()
+            for (index, corners) in groups.enumerated() {
+                let points = corners.map { preview.layerPointConverted(fromCaptureDevicePoint: $0) }
+                path.addLines(between: points)
+                path.closeSubpath()
+                if count > 0 {
+                    let rect = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+                    numbers[index].position = CGPoint(x: rect.midX, y: rect.midY)
+                }
+            }
             edge.path = path
             outline.path = path
         }

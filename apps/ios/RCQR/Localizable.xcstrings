@@ -199,6 +199,24 @@
         }
       }
     },
+    "Choose a code (%lld)": {
+      "comment": "result_choose",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Choose a code (%lld)"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コードを選択（%lld件）"
+          }
+        }
+      }
+    },
     "Choose a file": {
       "comment": "scan_choose_file",
       "extractionState": "manual",
@@ -285,6 +303,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "コード"
+          }
+        }
+      }
+    },
+    "Code %lld of %lld": {
+      "comment": "result_number",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Code %1$lld of %2$lld"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コード %1$lld / %2$lld"
           }
         }
       }

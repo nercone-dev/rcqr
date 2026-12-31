@@ -1,20 +1,17 @@
 package dev.nercone.rcqr.ui.scan
 
-import dev.nercone.rcqr.core.ErrorCorrection
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import dev.nercone.rcqr.core.Reading
 
 /** What was read, as the result sheet shows it. */
-class ScanResult(reading: Reading) {
-    /** Whether the person felt that it is there. */
+class ScanResult(val readings: List<Reading>, val still: Still) {
     var isAnnounced: Boolean = false
+    var selected: Int? by mutableStateOf(if (readings.size == 1) 0 else null)
+        private set
 
-    /** `null` if the bytes are no text that can be read. */
-    val text: String? = reading.text
-    val data: ByteArray = reading.data
-    val isLayered: Boolean = reading.isLayered
-    val restored: Int = reading.restored
-    val errorCorrection: ErrorCorrection = reading.errorCorrection
-
-    /** Whether both come from the same code, as far as that can be told. */
-    fun isSame(other: ScanResult): Boolean = data.contentEquals(other.data)
+    fun select(index: Int?) {
+        if (index == null || index in readings.indices) selected = index
+    }
 }

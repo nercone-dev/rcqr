@@ -249,3 +249,20 @@ fn failures_exit_with_1() {
         assert_eq!(text(&output.stderr), message);
     }
 }
+
+#[test]
+fn all_symbols_in_one_file() {
+    let image = RCQR1::from_text("again").unwrap().to_raster(4, 4).unwrap();
+    let pair = Raster::new(image.width(), 2 * image.height(), image.data().repeat(2))
+        .unwrap()
+        .to_png()
+        .unwrap();
+    assert_eq!(rcqr(&["read"], &pair).stdout, b"again\n");
+    assert_eq!(rcqr(&["read", "--all"], &pair).stdout, b"again\nagain\n");
+    assert_eq!(
+        text(&rcqr(&["inspect", "--all"], &pair).stdout)
+            .matches("Text:        again")
+            .count(),
+        2
+    );
+}

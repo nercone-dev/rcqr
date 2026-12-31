@@ -26,6 +26,7 @@ RCQRは、通常のQRコードの背後に、同じQRコードを反転させた
 ```
 rcqr generate 'https://nercone.dev/' -o code.svg
 rcqr read photo.png
+rcqr read --all sheet.png
 ```
 
 ```python
@@ -35,6 +36,8 @@ svg = RCQR.from_text("https://nercone.dev/").to_svg()
 with open("photo.png", "rb") as file:
     print(RCQR.read(Raster.from_png(file.read())).text)
 ```
+
+画像内の複数のコードを読むには `RCQR.read_all(raster)` を使います。同じ内容でも場所が違えば別々の結果になります。アプリでは画像上の番号と一覧を照らし合わせて、読みたいコードを選べます。
 
 ## 実装
 Python(`rcqr` パッケージ)とRust(`rcqr` クレート)の2つの実装が `src` にあり、どちらも同じライブラリインターフェースとコマンドラインツールを備えています。詳しくは[docs/implementations.md](docs/implementations.md)(英語)を参照してください。Rust実装の計算には[Mibri](https://github.com/nercone-dev/mibri)を使っており、C言語からも利用できます。

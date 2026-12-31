@@ -75,7 +75,23 @@ int main(void) {
     for (int i = 0; i < 4; i++)
         for (int j = 0; j < 2; j++) assert(fabs(details.corners[i][j] - corners[i][j]) < 1);
 
+    rcqr_readings *all = NULL;
+    uint8_t *pair = calloc(stride, side * 2);
+    memcpy(pair, pixels, stride * side);
+    memcpy(pair + stride * side, pixels, stride * side);
+    assert(rcqr_read_all(pair, stride, side, side * 2, stride, RCQR_FORMAT_BGRX, &all) == RCQR_INVALID_ARGUMENT);
+    assert(all == NULL);
+    assert(rcqr_read_all(pair, stride * side * 2, side, side * 2, stride, RCQR_FORMAT_BGRX, &all) == RCQR_OK);
+    assert(rcqr_readings_count(all) == 2 && rcqr_readings_get(all, 2) == NULL);
+    assert(rcqr_reading_details(rcqr_readings_get(all, 1), &details) == RCQR_OK);
+    assert(fabs(details.corners[0][1] - near - side) < 1);
+    rcqr_readings_free(all);
+    free(pair);
     memset(pixels, 0, stride * side);
+    assert(rcqr_read_all(pixels, stride * side, side, side, stride, RCQR_FORMAT_BGRX, &all) == RCQR_OK);
+    assert(rcqr_readings_count(all) == 0 && rcqr_readings_get(all, 0) == NULL);
+    rcqr_readings_free(all);
+    rcqr_readings_free(NULL);
     rcqr_reading *none = NULL;
     assert(rcqr_read(pixels, stride * side, side, side, stride, RCQR_FORMAT_RGBA, &none) == RCQR_NOT_FOUND);
     assert(none == NULL);
