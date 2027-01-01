@@ -13,12 +13,7 @@ pub enum QRErrorCorrection {
 }
 
 impl QRErrorCorrection {
-    pub const ALL: [QRErrorCorrection; 4] = [
-        QRErrorCorrection::L,
-        QRErrorCorrection::M,
-        QRErrorCorrection::Q,
-        QRErrorCorrection::H,
-    ];
+    pub const ALL: [QRErrorCorrection; 4] = [QRErrorCorrection::L, QRErrorCorrection::M, QRErrorCorrection::Q, QRErrorCorrection::H];
 
     /// The indicator in the format information.
     pub fn indicator(self) -> u32 {
@@ -73,20 +68,20 @@ impl QRCode {
     fn checks(error_correction: QRErrorCorrection) -> &'static [usize; 40] {
         match error_correction {
             QRErrorCorrection::L => &[
-                7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30, 28, 28, 28,
-                28, 30, 30, 26, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30,
+                7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30, 28, 28, 28, 28, 30, 30, 26, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30,
+                30, 30, 30, 30,
             ],
             QRErrorCorrection::M => &[
-                10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26,
-                28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28,
+                10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28,
+                28, 28, 28, 28,
             ],
             QRErrorCorrection::Q => &[
-                13, 22, 18, 26, 18, 24, 18, 22, 20, 24, 28, 26, 24, 20, 30, 24, 28, 28, 26, 30, 28,
-                30, 30, 30, 30, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30,
+                13, 22, 18, 26, 18, 24, 18, 22, 20, 24, 28, 26, 24, 20, 30, 24, 28, 28, 26, 30, 28, 30, 30, 30, 30, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30,
+                30, 30, 30, 30,
             ],
             QRErrorCorrection::H => &[
-                17, 28, 22, 16, 22, 28, 26, 26, 24, 28, 24, 28, 22, 24, 24, 30, 28, 28, 26, 28, 30,
-                24, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30,
+                17, 28, 22, 16, 22, 28, 26, 26, 24, 28, 24, 28, 22, 24, 24, 30, 28, 28, 26, 28, 30, 24, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30,
+                30, 30, 30, 30,
             ],
         }
     }
@@ -94,21 +89,20 @@ impl QRCode {
     /// Error correction blocks, by version from 1.
     fn blocks(error_correction: QRErrorCorrection) -> &'static [usize; 40] {
         match error_correction {
-            QRErrorCorrection::L => &[
-                1, 1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4, 6, 6, 6, 6, 7, 8, 8, 9, 9, 10, 12, 12,
-                12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 24, 25,
-            ],
+            QRErrorCorrection::L => {
+                &[1, 1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4, 6, 6, 6, 6, 7, 8, 8, 9, 9, 10, 12, 12, 12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 24, 25]
+            }
             QRErrorCorrection::M => &[
-                1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20,
-                21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49,
+                1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47,
+                49,
             ],
             QRErrorCorrection::Q => &[
-                1, 1, 2, 2, 4, 4, 6, 6, 8, 8, 8, 10, 12, 16, 12, 17, 16, 18, 21, 20, 23, 23, 25,
-                27, 29, 34, 34, 35, 38, 40, 43, 45, 48, 51, 53, 56, 59, 62, 65, 68,
+                1, 1, 2, 2, 4, 4, 6, 6, 8, 8, 8, 10, 12, 16, 12, 17, 16, 18, 21, 20, 23, 23, 25, 27, 29, 34, 34, 35, 38, 40, 43, 45, 48, 51, 53, 56, 59, 62,
+                65, 68,
             ],
             QRErrorCorrection::H => &[
-                1, 1, 2, 4, 4, 4, 5, 6, 8, 8, 11, 11, 16, 16, 18, 16, 19, 21, 25, 25, 25, 34, 30,
-                32, 35, 37, 40, 42, 45, 48, 51, 54, 57, 60, 63, 66, 70, 74, 77, 81,
+                1, 1, 2, 4, 4, 4, 5, 6, 8, 8, 11, 11, 16, 16, 18, 16, 19, 21, 25, 25, 25, 34, 30, 32, 35, 37, 40, 42, 45, 48, 51, 54, 57, 60, 63, 66, 70, 74,
+                77, 81,
             ],
         }
     }
@@ -154,11 +148,7 @@ impl QRCode {
 
     /// The bytes of the segments, one after another.
     pub fn data(&self) -> Vec<u8> {
-        self.segments
-            .iter()
-            .flat_map(|s| s.data())
-            .copied()
-            .collect()
+        self.segments.iter().flat_map(|s| s.data()).copied().collect()
     }
 
     // Structure
@@ -185,11 +175,7 @@ impl QRCode {
             return Ok(Vec::new());
         }
         let count = version / 7 + 2;
-        let step = if version == 32 {
-            26
-        } else {
-            (version * 4 + count * 2 + 1) / (count * 2 - 2) * 2
-        };
+        let step = if version == 32 { 26 } else { (version * 4 + count * 2 + 1) / (count * 2 - 2) * 2 };
         let mut centers = vec![6];
         centers.extend((0..count - 1).rev().map(|i| size - 7 - i * step));
         Ok(centers)
@@ -305,32 +291,21 @@ impl QRCode {
     }
 
     /// The number of data codewords of each block, and of check codewords per block.
-    pub fn block_sizes(
-        version: usize,
-        error_correction: QRErrorCorrection,
-    ) -> Result<(Vec<usize>, usize), Error> {
+    pub fn block_sizes(version: usize, error_correction: QRErrorCorrection) -> Result<(Vec<usize>, usize), Error> {
         let total = Self::total_codewords(version)?;
         let blocks = Self::blocks(error_correction)[version - 1];
         let checks = Self::checks(error_correction)[version - 1];
         let (short, longer) = (total / blocks, total % blocks);
-        let sizes = (0..blocks)
-            .map(|i| short - checks + usize::from(i >= blocks - longer))
-            .collect();
+        let sizes = (0..blocks).map(|i| short - checks + usize::from(i >= blocks - longer)).collect();
         Ok((sizes, checks))
     }
 
-    pub fn data_codewords(
-        version: usize,
-        error_correction: QRErrorCorrection,
-    ) -> Result<usize, Error> {
+    pub fn data_codewords(version: usize, error_correction: QRErrorCorrection) -> Result<usize, Error> {
         Ok(Self::block_sizes(version, error_correction)?.0.iter().sum())
     }
 
     /// For each block, the places of its codewords in the symbol's codeword sequence.
-    pub fn interleaving(
-        version: usize,
-        error_correction: QRErrorCorrection,
-    ) -> Result<Vec<Vec<usize>>, Error> {
+    pub fn interleaving(version: usize, error_correction: QRErrorCorrection) -> Result<Vec<Vec<usize>>, Error> {
         let (sizes, checks) = Self::block_sizes(version, error_correction)?;
         let longest = sizes.iter().copied().max().unwrap_or(0);
         let mut out = vec![Vec::with_capacity(longest + checks); sizes.len()];
@@ -374,11 +349,9 @@ impl QRCode {
             None => Self::MIN_VERSION..=Self::MAX_VERSION,
         };
         let mut fitting = versions
-            .filter_map(move |version| {
-                match Self::encode_codewords(segments, version, error_correction) {
-                    Ok(codewords) => Some(Ok((version, codewords))),
-                    Err(e) => e.is_of_device().then_some(Err(e)),
-                }
+            .filter_map(move |version| match Self::encode_codewords(segments, version, error_correction) {
+                Ok(codewords) => Some(Ok((version, codewords))),
+                Err(e) => e.is_of_device().then_some(Err(e)),
             })
             .peekable();
         if fitting.peek().is_none() {
@@ -391,20 +364,11 @@ impl QRCode {
         Ok(fitting.flat_map(move |fitting| {
             let symbols = fitting.and_then(|(version, codewords)| {
                 let drawn = Self::draw_all(version, error_correction, masks.clone(), &codewords)?;
-                let mut symbols: Vec<(usize, u8, Grid<bool>)> = drawn
-                    .into_iter()
-                    .zip(masks.clone())
-                    .map(|((penalty, modules), mask)| (penalty, mask, modules))
-                    .collect();
+                let mut symbols: Vec<(usize, u8, Grid<bool>)> =
+                    drawn.into_iter().zip(masks.clone()).map(|((penalty, modules), mask)| (penalty, mask, modules)).collect();
                 // Stable: of equal penalties, the lower mask comes first.
                 symbols.sort_by_key(|(penalty, _, _)| *penalty);
-                let symbols = symbols.into_iter().map(|(_, mask, modules)| QRCode {
-                    version,
-                    error_correction,
-                    mask,
-                    modules,
-                    segments: segments.to_vec(),
-                });
+                let symbols = symbols.into_iter().map(|(_, mask, modules)| QRCode { version, error_correction, mask, modules, segments: segments.to_vec() });
                 Ok(symbols.collect::<Vec<_>>())
             });
             match symbols {
@@ -416,23 +380,12 @@ impl QRCode {
 
     /// The symbol that holds `segments`, in the smallest version and with
     /// the mask of the lowest penalty unless they are given.
-    pub fn encode(
-        segments: &[QRSegment],
-        error_correction: QRErrorCorrection,
-        version: Option<usize>,
-        mask: Option<u8>,
-    ) -> Result<QRCode, Error> {
-        Self::candidates(segments, error_correction, version, mask)?
-            .next()
-            .ok_or(Error::Capacity)?
+    pub fn encode(segments: &[QRSegment], error_correction: QRErrorCorrection, version: Option<usize>, mask: Option<u8>) -> Result<QRCode, Error> {
+        Self::candidates(segments, error_correction, version, mask)?.next().ok_or(Error::Capacity)?
     }
 
     /// The codewords of the symbol in the order they are placed.
-    pub fn encode_codewords(
-        segments: &[QRSegment],
-        version: usize,
-        error_correction: QRErrorCorrection,
-    ) -> Result<Vec<u8>, Error> {
+    pub fn encode_codewords(segments: &[QRSegment], version: usize, error_correction: QRErrorCorrection) -> Result<Vec<u8>, Error> {
         let (sizes, checks) = Self::block_sizes(version, error_correction)?;
         let capacity: usize = sizes.iter().sum();
         let mut writer = BitWriter::new();
@@ -466,12 +419,7 @@ impl QRCode {
     }
 
     /// The modules of a symbol with these codewords.
-    pub fn draw(
-        version: usize,
-        error_correction: QRErrorCorrection,
-        mask: u8,
-        codewords: &[u8],
-    ) -> Result<Grid<bool>, Error> {
+    pub fn draw(version: usize, error_correction: QRErrorCorrection, mask: u8, codewords: &[u8]) -> Result<Grid<bool>, Error> {
         if mask >= Self::MASKS {
             return Err(Error::Mask);
         }
@@ -495,9 +443,7 @@ impl QRCode {
         }
         let function = Self::function_modules(version)?;
         let size = function.size();
-        let mut contents = Grid::from_fn(size, |row, column| {
-            QRCodeKernels::FIXED + u8::from(function[(row, column)] == Some(true))
-        });
+        let mut contents = Grid::from_fn(size, |row, column| QRCodeKernels::FIXED + u8::from(function[(row, column)] == Some(true)));
         for (i, position) in Self::data_positions(version)?.into_iter().enumerate() {
             // The remainder bits after the last codeword are 0.
             let codeword = codewords.get(i / 8).copied().unwrap_or(0);
@@ -508,28 +454,18 @@ impl QRCode {
                 contents[position] = QRCodeKernels::FORMAT + bit;
             }
         }
-        let formats = masks
-            .clone()
-            .map(|mask| Self::FORMAT.encode(error_correction.indicator() << 3 | u32::from(mask)))
-            .collect::<Result<Vec<u32>, Error>>()?;
+        let formats =
+            masks.clone().map(|mask| Self::FORMAT.encode(error_correction.indicator() << 3 | u32::from(mask))).collect::<Result<Vec<u32>, Error>>()?;
 
         let processor = Processor::shared()?;
         let count = masks.len();
         let modules = processor.buffer::<u8>(count * size * size)?;
         let side = Processor::count(size)?;
-        let kernel = QRCodeKernels::draw(
-            &processor.upload(contents.cells())?,
-            side,
-            u32::from(masks.start),
-            &processor.upload(&formats)?,
-            &modules,
-        );
+        let kernel = QRCodeKernels::draw(&processor.upload(contents.cells())?, side, u32::from(masks.start), &processor.upload(&formats)?, &modules);
         processor.run(kernel, [side, side, Processor::count(count)?])?;
         let penalties = Self::penalties_of(processor, &modules, size, count)?;
         let modules = modules.read()?;
-        let symbols = modules
-            .chunks(size * size)
-            .map(|modules| Grid::from_fn(size, |row, column| modules[row * size + column] == 1));
+        let symbols = modules.chunks(size * size).map(|modules| Grid::from_fn(size, |row, column| modules[row * size + column] == 1));
         Ok(penalties.into_iter().zip(symbols).collect())
     }
 
@@ -545,12 +481,7 @@ impl QRCode {
     }
 
     /// The penalty scores of `count` symbols that lie one after another.
-    fn penalties_of(
-        processor: &Processor,
-        modules: &Buffer<u8>,
-        size: usize,
-        count: usize,
-    ) -> Result<Vec<usize>, Error> {
+    fn penalties_of(processor: &Processor, modules: &Buffer<u8>, size: usize, count: usize) -> Result<Vec<usize>, Error> {
         let lines = processor.buffer::<u32>(count * size * 2)?;
         let areas = processor.buffer(count * size)?;
         let (side, symbols) = (Processor::count(size)?, Processor::count(count)?);
@@ -587,10 +518,7 @@ impl QRCode {
     /// [`Self::MAX_CONFIDENCE`]. Codewords with uncertain modules are tried
     /// as erasures, the least certain first, which corrects up to twice as
     /// many of them. The result has the corrected modules.
-    pub fn decode_with_confidence(
-        modules: &Grid<bool>,
-        confidence: &Grid<u8>,
-    ) -> Result<QRCode, Error> {
+    pub fn decode_with_confidence(modules: &Grid<bool>, confidence: &Grid<u8>) -> Result<QRCode, Error> {
         let version = Self::version_of(modules.size())?;
         if confidence.size() != modules.size() {
             return Err(Error::SymbolSize);
@@ -608,22 +536,14 @@ impl QRCode {
     }
 
     /// Reads a symbol as [`Self::decode_with_confidence`] does, but with a known format.
-    fn decode_as(
-        modules: &Grid<bool>,
-        confidence: &Grid<u8>,
-        version: usize,
-        error_correction: QRErrorCorrection,
-        mask: u8,
-    ) -> Result<QRCode, Error> {
+    fn decode_as(modules: &Grid<bool>, confidence: &Grid<u8>, version: usize, error_correction: QRErrorCorrection, mask: u8) -> Result<QRCode, Error> {
         let (mut codewords, certainty) = Self::codewords_of(modules, confidence, version, mask)?;
         let (sizes, checks) = Self::block_sizes(version, error_correction)?;
         let protection = Self::misdecode_protection(version, error_correction);
         let interleaving = Self::interleaving(version, error_correction)?;
         let collect = |of: &[u8]| -> Vec<Vec<u8>> {
             let blocks = interleaving.iter();
-            blocks
-                .map(|places| places.iter().map(|&p| of[p]).collect())
-                .collect()
+            blocks.map(|places| places.iter().map(|&p| of[p]).collect()).collect()
         };
         let blocks = collect(&codewords);
         let corrected = Self::correct_all(&blocks, &collect(&certainty), checks, protection)?;
@@ -642,22 +562,11 @@ impl QRCode {
         if segments.is_empty() && !data.iter().copied().eq(empty) {
             return Err(Error::Uncorrectable);
         }
-        Ok(QRCode {
-            version,
-            error_correction,
-            mask,
-            modules: Self::draw(version, error_correction, mask, &codewords)?,
-            segments,
-        })
+        Ok(QRCode { version, error_correction, mask, modules: Self::draw(version, error_correction, mask, &codewords)?, segments })
     }
 
     /// The codewords of a symbol, and the least confidence of the modules of each.
-    fn codewords_of(
-        modules: &Grid<bool>,
-        confidence: &Grid<u8>,
-        version: usize,
-        mask: u8,
-    ) -> Result<(Vec<u8>, Vec<u8>), Error> {
+    fn codewords_of(modules: &Grid<bool>, confidence: &Grid<u8>, version: usize, mask: u8) -> Result<(Vec<u8>, Vec<u8>), Error> {
         let total = Self::total_codewords(version)?;
         let size = modules.size();
         let places: Vec<u32> = Self::data_positions(version)?
@@ -683,14 +592,8 @@ impl QRCode {
     }
 
     /// The likeliest error correction level and mask by the format information.
-    pub fn decode_format(
-        modules: &Grid<bool>,
-        confidence: &Grid<u8>,
-    ) -> Result<(QRErrorCorrection, u8), Error> {
-        Self::decode_formats(modules, confidence)?
-            .first()
-            .copied()
-            .ok_or(Error::FormatInformation)
+    pub fn decode_format(modules: &Grid<bool>, confidence: &Grid<u8>) -> Result<(QRErrorCorrection, u8), Error> {
+        Self::decode_formats(modules, confidence)?.first().copied().ok_or(Error::FormatInformation)
     }
 
     /// The error correction levels and masks that the format information can
@@ -698,10 +601,7 @@ impl QRCode {
     ///
     /// Damage can turn one copy into that of another format, so only the
     /// rest of the symbol tells which of them is right.
-    pub fn decode_formats(
-        modules: &Grid<bool>,
-        confidence: &Grid<u8>,
-    ) -> Result<Vec<(QRErrorCorrection, u8)>, Error> {
+    pub fn decode_formats(modules: &Grid<bool>, confidence: &Grid<u8>) -> Result<Vec<(QRErrorCorrection, u8)>, Error> {
         if confidence.size() != modules.size() {
             return Err(Error::SymbolSize);
         }
@@ -716,10 +616,7 @@ impl QRCode {
         });
         // Both copies together first: that corrects more than either alone,
         // unless one of them is destroyed.
-        let mut found: Vec<u32> = [&copies[..], &copies[..1], &copies[1..]]
-            .into_iter()
-            .filter_map(|attempt| Self::FORMAT.decode(attempt))
-            .collect();
+        let mut found: Vec<u32> = [&copies[..], &copies[..1], &copies[1..]].into_iter().filter_map(|attempt| Self::FORMAT.decode(attempt)).collect();
         // Those that one of the copies shows with the least damage first. Of
         // equal ones, both copies together are more certain than either alone.
         found.sort_by_cached_key(|&data| {
@@ -733,10 +630,7 @@ impl QRCode {
         });
         let mut out = Vec::new();
         for data in found {
-            let error_correction = QRErrorCorrection::ALL
-                .into_iter()
-                .find(|level| level.indicator() == data >> 3)
-                .ok_or(Error::FormatInformation)?;
+            let error_correction = QRErrorCorrection::ALL.into_iter().find(|level| level.indicator() == data >> 3).ok_or(Error::FormatInformation)?;
             let format = (error_correction, (data & 7) as u8);
             if !out.contains(&format) {
                 out.push(format);
@@ -754,20 +648,13 @@ impl QRCode {
     /// # Panics
     ///
     /// If a block has more codewords than certainties.
-    pub fn correct_all(
-        blocks: &[Vec<u8>],
-        certainty: &[Vec<u8>],
-        checks: usize,
-        protection: usize,
-    ) -> Result<Vec<Vec<u8>>, Error> {
+    pub fn correct_all(blocks: &[Vec<u8>], certainty: &[Vec<u8>], checks: usize, protection: usize) -> Result<Vec<Vec<u8>>, Error> {
         let guarded = protection.max(Self::ERASURE_RESERVE);
         let uncertain: Vec<Vec<usize>> = blocks
             .iter()
             .zip(certainty)
             .map(|(block, certainty)| {
-                let mut uncertain: Vec<usize> = (0..block.len())
-                    .filter(|&i| certainty[i] < Self::MAX_CONFIDENCE)
-                    .collect();
+                let mut uncertain: Vec<usize> = (0..block.len()).filter(|&i| certainty[i] < Self::MAX_CONFIDENCE).collect();
                 uncertain.sort_by_key(|&i| certainty[i]);
                 uncertain.truncate(checks.saturating_sub(guarded));
                 uncertain
@@ -786,11 +673,7 @@ impl QRCode {
                 }
                 let tried = if first { 0..=0 } else { 2..=uncertain.len() };
                 for erased in tried.step_by(2) {
-                    attempts.push(RSAttempt {
-                        block,
-                        erasures: &uncertain[..erased],
-                        reserve: if first { protection } else { guarded },
-                    });
+                    attempts.push(RSAttempt { block, erasures: &uncertain[..erased], reserve: if first { protection } else { guarded } });
                     numbers.push(number);
                 }
             }
@@ -799,31 +682,17 @@ impl QRCode {
                 let Some(corrected) = corrected else {
                     continue;
                 };
-                let changes = corrected
-                    .iter()
-                    .zip(&blocks[number])
-                    .zip(&certainty[number]);
-                let cost = changes
-                    .filter(|((new, old), _)| new != old)
-                    .map(|(_, &certainty)| u32::from(certainty))
-                    .sum();
+                let changes = corrected.iter().zip(&blocks[number]).zip(&certainty[number]);
+                let cost = changes.filter(|((new, old), _)| new != old).map(|(_, &certainty)| u32::from(certainty)).sum();
                 let best = &mut out[number];
                 if best.as_ref().is_none_or(|(least, _)| cost < *least) {
                     *best = Some((cost, corrected));
                 }
             }
-            if first
-                && uncertain
-                    .iter()
-                    .zip(&out)
-                    .any(|(u, o)| u.len() < 2 && o.is_none())
-            {
+            if first && uncertain.iter().zip(&out).any(|(u, o)| u.len() < 2 && o.is_none()) {
                 return Err(Error::Uncorrectable);
             }
         }
-        out.into_iter()
-            .map(|best| best.map(|(_, corrected)| corrected))
-            .collect::<Option<_>>()
-            .ok_or(Error::Uncorrectable)
+        out.into_iter().map(|best| best.map(|(_, corrected)| corrected)).collect::<Option<_>>().ok_or(Error::Uncorrectable)
     }
 }

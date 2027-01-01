@@ -6,10 +6,7 @@ use rcqr::helpers::{Grid, PixelFormat, Processor, QRLocator};
 use rcqr::{Error, QRCode, RCQR1, RCQR1Options, RCQR1Palette, Raster};
 
 fn share() {
-    let options = DeviceOptions {
-        engines: Engines::only(Engine::Precompiled),
-        ..Processor::options()
-    };
+    let options = DeviceOptions { engines: Engines::only(Engine::Precompiled), ..Processor::options() };
     let info = Device::list_of(BackendKind::CPU).remove(0);
     let device = Device::open(&info, options).unwrap();
     // The tests of this file share a process, so another one may have been first.
@@ -57,18 +54,11 @@ fn symbols_of_any_size_are_found_in_large_images() {
     share();
     let text = "https://nercone.dev/";
     for palette in [RCQR1Palette::DARK, RCQR1Palette::LIGHT] {
-        let options = RCQR1Options {
-            palette,
-            ..RCQR1Options::default()
-        };
+        let options = RCQR1Options { palette, ..RCQR1Options::default() };
         let symbol = RCQR1::from_text_with(text, &options).unwrap();
         // Lengths of images that are, and that are not, multiples of a word.
-        for (side, module, place) in [
-            ([2600, 1900], 2, [2441, 1777]),
-            ([2601, 1901], 2, [3, 5]),
-            ([1201, 1003], 30, [77, 11]),
-            ([5003, 1201], 3, [4871, 600]),
-        ] {
+        for (side, module, place) in [([2600, 1900], 2, [2441, 1777]), ([2601, 1901], 2, [3, 5]), ([1201, 1003], 30, [77, 11]), ([5003, 1201], 3, [4871, 600])]
+        {
             let raster = placed(&symbol.to_raster(module, 4).unwrap(), side, place);
             let reading = RCQR1::read(&raster).unwrap();
             assert_eq!(reading.text().unwrap(), text, "{side:?} {module}");
@@ -76,10 +66,7 @@ fn symbols_of_any_size_are_found_in_large_images() {
             let [first, ..] = reading.location().unwrap().corners().unwrap();
             let expected = place.map(|place| (place + 4 * module) as f64);
             let distance = (first.0 - expected[0]).hypot(first.1 - expected[1]);
-            assert!(
-                distance < module as f64 / 2.0,
-                "{side:?} {module} {first:?}"
-            );
+            assert!(distance < module as f64 / 2.0, "{side:?} {module} {first:?}");
         }
     }
 }
@@ -90,10 +77,7 @@ fn what_looks_like_finder_patterns_hides_no_symbol() {
     share();
     let text = "https://nercone.dev/";
     for palette in [RCQR1Palette::DARK, RCQR1Palette::LIGHT] {
-        let options = RCQR1Options {
-            palette,
-            ..RCQR1Options::default()
-        };
+        let options = RCQR1Options { palette, ..RCQR1Options::default() };
         let symbol = RCQR1::from_text_with(text, &options).unwrap();
         let small = symbol.to_raster(2, 4).unwrap();
         for place in [[700, 3001], [31, 2222], [1100, 1503]] {
@@ -119,15 +103,7 @@ fn what_looks_like_finder_patterns_hides_no_symbol() {
 #[test]
 fn luma_of_every_format() {
     share();
-    let formats = [
-        PixelFormat::Gray,
-        PixelFormat::GrayAlpha,
-        PixelFormat::RGB,
-        PixelFormat::RGBA,
-        PixelFormat::RGBX,
-        PixelFormat::BGRA,
-        PixelFormat::BGRX,
-    ];
+    let formats = [PixelFormat::Gray, PixelFormat::GrayAlpha, PixelFormat::RGB, PixelFormat::RGBA, PixelFormat::RGBX, PixelFormat::BGRA, PixelFormat::BGRX];
     for format in formats {
         for (width, height) in [(1, 1), (5, 3), (1031, 1021)] {
             let stride = width * format.samples() + 3;
@@ -174,10 +150,7 @@ fn images_are_the_same_in_every_format() {
     share();
     let (r, g, b) = (10, 200, 77);
     let plain = Raster::new(2, 1, vec![r, g, b, b, r, g]).unwrap();
-    for (format, data) in [
-        (PixelFormat::RGBX, [r, g, b, 9, b, r, g, 9]),
-        (PixelFormat::BGRA, [b, g, r, 255, g, r, b, 255]),
-    ] {
+    for (format, data) in [(PixelFormat::RGBX, [r, g, b, 9, b, r, g, 9]), (PixelFormat::BGRA, [b, g, r, 255, g, r, b, 255])] {
         let raster = Raster::from_pixels(2, 1, 8, format, &data).unwrap();
         assert_eq!(raster, plain);
         assert_eq!(raster.to_png(), plain.to_png());
@@ -263,20 +236,14 @@ fn narrow_images_take_little_memory() {
 fn nothing_is_no_failure_of_the_device() {
     share();
     let none = Grid::new(0, [0; 3]);
-    assert_eq!(
-        Raster::from_grid(&none, 1, 0, [0; 3]),
-        Err(Error::ImageData)
-    );
+    assert_eq!(Raster::from_grid(&none, 1, 0, [0; 3]), Err(Error::ImageData));
     // A margin around nothing, whatever size nothing has.
     for side in [1, usize::MAX / 5, 1 << (usize::BITS - 1)] {
         let raster = Raster::from_grid(&none, side, 1, [7; 3]).unwrap();
         assert_eq!((raster.width(), raster.height()), (2, 2));
         assert_eq!(raster.data(), [7; 12]);
     }
-    assert_eq!(
-        QRCode::penalty(&Grid::new(0, false)),
-        Err(Error::SymbolSize)
-    );
+    assert_eq!(QRCode::penalty(&Grid::new(0, false)), Err(Error::SymbolSize));
 }
 
 #[test]
@@ -288,18 +255,11 @@ fn cells_are_drawn_with_their_margin() {
     for y in 0..6 {
         for x in 0..6 {
             let inside = (1..5).contains(&x) && (1..5).contains(&y);
-            let expected = if inside {
-                [(y as u8 - 1) / 2, (x as u8 - 1) / 2, 9]
-            } else {
-                [7; 3]
-            };
+            let expected = if inside { [(y as u8 - 1) / 2, (x as u8 - 1) / 2, 9] } else { [7; 3] };
             assert_eq!(raster.pixel(x, y), expected, "{x} {y}");
         }
     }
-    let options = RCQR1Options {
-        palette: RCQR1Palette::LIGHT,
-        ..RCQR1Options::default()
-    };
+    let options = RCQR1Options { palette: RCQR1Palette::LIGHT, ..RCQR1Options::default() };
     let symbol = RCQR1::from_text_with("0", &options).unwrap();
     assert_eq!(symbol.to_raster(0, 4), Err(Error::ModuleSize));
     assert_eq!(symbol.to_raster(usize::MAX, 4), Err(Error::ImageTooLarge));

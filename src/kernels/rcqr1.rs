@@ -19,11 +19,7 @@ impl RCQR1Kernels {
         let green = modules[up * size + left] as u32;
         let blue = modules[up * size + column] as u32;
         let front = modules[row * size + column] == 1;
-        let set = if front {
-            8
-        } else {
-            red | green << 1 | blue << 2
-        };
+        let set = if front { 8 } else { red | green << 1 | blue << 2 };
         let to = (row * size + column) * 3;
         #[unroll]
         for channel in 0..3u32 {
@@ -40,11 +36,7 @@ impl RCQR1Kernels {
 
     #[function]
     fn color(colors: &[u8], module: u32) -> Int3 {
-        int3(
-            colors[module * 3] as i32,
-            colors[module * 3 + 1] as i32,
-            colors[module * 3 + 2] as i32,
-        ) * 8
+        int3(colors[module * 3] as i32, colors[module * 3 + 1] as i32, colors[module * 3 + 2] as i32) * 8
     }
 
     /// The squared distance of each color to its nearest reference.
@@ -66,15 +58,7 @@ impl RCQR1Kernels {
     /// other's values. `function` has 0 or 1 for modules whose value is
     /// known, and 2 for the others.
     #[kernel]
-    pub fn reconcile(
-        colors: &[u8],
-        references: &[Int3],
-        limit: i32,
-        function: &[u8],
-        size: u32,
-        values: &mut [u8],
-        confidence: &mut [u8],
-    ) {
+    pub fn reconcile(colors: &[u8], references: &[Int3], limit: i32, function: &[u8], size: u32, values: &mut [u8], confidence: &mut [u8]) {
         let id = Global::id();
         let (row, column) = (id.y, id.x);
         let (up, left) = (size - 1 - row, size - 1 - column);
@@ -124,27 +108,15 @@ impl RCQR1Kernels {
                 let red = values >> (member ^ 1) & 1;
                 let green = values >> (member ^ 3) & 1;
                 let blue = values >> (member ^ 2) & 1;
-                let set = if value == 1 {
-                    8
-                } else {
-                    red | green << 1 | blue << 2
-                };
-                cost += if first == member {
-                    costs[member * 9 + set]
-                } else {
-                    0
-                };
+                let set = if value == 1 { 8 } else { red | green << 1 | blue << 2 };
+                cost += if first == member { costs[member * 9 + set] } else { 0 };
             }
             if allowed {
                 #[unroll]
                 for member in 0..4u32 {
                     let place = member * 2 + (values >> member & 1);
                     let least = best[place];
-                    best[place] = if least < 0 || cost < least {
-                        cost
-                    } else {
-                        least
-                    };
+                    best[place] = if least < 0 || cost < least { cost } else { least };
                 }
             }
         }

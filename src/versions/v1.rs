@@ -4,9 +4,7 @@ use mibri::Buffer;
 use mibri::kernel::Int3;
 
 use crate::error::Error;
-use crate::helpers::{
-    Grid, Processor, QRCode, QRErrorCorrection, QRLocation, QRLocator, QRSegment, RGB, Raster,
-};
+use crate::helpers::{Grid, Processor, QRCode, QRErrorCorrection, QRLocation, QRLocator, QRSegment, RGB, Raster};
 use crate::kernels::RCQR1Kernels;
 use crate::versions::{RCQRBase, RCQRReading};
 
@@ -31,21 +29,11 @@ pub struct RCQR1Palette {
 }
 
 impl RCQR1Palette {
-    pub const DARK: RCQR1Palette = RCQR1Palette {
-        front: [255, 255, 255],
-        background: [24, 24, 24],
-        layers: [[210, 51, 55], [75, 143, 92], [76, 113, 174]],
-    };
-    pub const LIGHT: RCQR1Palette = RCQR1Palette {
-        front: [24, 24, 24],
-        background: [255, 255, 255],
-        layers: [[255, 106, 103], [130, 216, 149], [128, 177, 255]],
-    };
-    pub const VIVID: RCQR1Palette = RCQR1Palette {
-        front: [255, 255, 255],
-        background: [24, 24, 24],
-        layers: [[255, 79, 84], [114, 212, 138], [114, 167, 255]],
-    };
+    pub const DARK: RCQR1Palette = RCQR1Palette { front: [255, 255, 255], background: [24, 24, 24], layers: [[210, 51, 55], [75, 143, 92], [76, 113, 174]] };
+    pub const LIGHT: RCQR1Palette =
+        RCQR1Palette { front: [24, 24, 24], background: [255, 255, 255], layers: [[255, 106, 103], [130, 216, 149], [128, 177, 255]] };
+    pub const VIVID: RCQR1Palette =
+        RCQR1Palette { front: [255, 255, 255], background: [24, 24, 24], layers: [[255, 79, 84], [114, 212, 138], [114, 167, 255]] };
     /// The contrast ratio up to which ordinary readers can be expected to
     /// work (spec/v1.md section 4).
     pub const MAX_RATIO: f64 = 1.0 / 3.0;
@@ -56,23 +44,13 @@ impl RCQR1Palette {
 
     /// Fails if the colors cannot be told apart.
     pub fn new(front: RGB, background: RGB, layers: [RGB; LAYERS]) -> Result<RCQR1Palette, Error> {
-        let palette = RCQR1Palette {
-            front,
-            background,
-            layers,
-        };
+        let palette = RCQR1Palette { front, background, layers };
         // NaN and infinity, from a front as bright as the background, fail too.
-        let ordered = palette.ratios()[1..]
-            .iter()
-            .all(|&ratio| ratio > 0.0 && ratio <= Self::RATIO_LIMIT);
+        let ordered = palette.ratios()[1..].iter().all(|&ratio| ratio > 0.0 && ratio <= Self::RATIO_LIMIT);
         let mut colors = palette.composites().to_vec();
         colors.push(front.map(|value| i32::from(value) * SCALE));
         let least = i64::from(Self::MIN_DISTANCE * SCALE).pow(2);
-        let distinct = colors.iter().enumerate().all(|(i, &a)| {
-            colors[..i]
-                .iter()
-                .all(|&b| RCQR1References::distance(a, b) >= least)
-        });
+        let distinct = colors.iter().enumerate().all(|(i, &a)| colors[..i].iter().all(|&b| RCQR1References::distance(a, b) >= least));
         if !ordered || !distinct {
             return Err(Error::Palette);
         }
@@ -110,8 +88,7 @@ impl RCQR1Palette {
     /// Every composite rounded to 8 bits, by bit set.
     pub fn colors(&self) -> [RGB; SETS] {
         // A composite is at most 255 * SCALE.
-        self.composites()
-            .map(|color| color.map(|value| ((value + SCALE / 2) / SCALE) as u8))
+        self.composites().map(|color| color.map(|value| ((value + SCALE / 2) / SCALE) as u8))
     }
 
     /// For each composite, how far its luma is on the way from the background to the front.
@@ -119,8 +96,7 @@ impl RCQR1Palette {
         let luma = |c: Scaled| 299 * c[0] + 587 * c[1] + 114 * c[2];
         let background = luma(self.background.map(i32::from)) * SCALE;
         let span = luma(self.front.map(i32::from)) * SCALE - background;
-        self.composites()
-            .map(|color| f64::from(luma(color) - background) / f64::from(span))
+        self.composites().map(|color| f64::from(luma(color) - background) / f64::from(span))
     }
 
     /// Whether the contrast suffices for ordinary QR code readers (spec/v1.md section 4).
@@ -149,12 +125,7 @@ pub struct RCQR1Options {
 
 impl Default for RCQR1Options {
     fn default() -> RCQR1Options {
-        RCQR1Options {
-            palette: RCQR1Palette::DARK,
-            error_correction: QRErrorCorrection::M,
-            version: None,
-            mask: None,
-        }
+        RCQR1Options { palette: RCQR1Palette::DARK, error_correction: QRErrorCorrection::M, version: None, mask: None }
     }
 }
 
@@ -179,11 +150,7 @@ impl RCQR1References {
 
     /// The references that follow from the front, the background and the
     /// three colors of a single layer on the background (spec/v1.md section 5).
-    pub fn from_primaries(
-        front: RGB,
-        background: RGB,
-        primaries: [RGB; LAYERS],
-    ) -> RCQR1References {
+    pub fn from_primaries(front: RGB, background: RGB, primaries: [RGB; LAYERS]) -> RCQR1References {
         let mut colors = [front.map(|value| i32::from(value) * SCALE); SETS + 1];
         for (set, color) in colors.iter_mut().take(SETS).enumerate() {
             *color = background.map(|value| i32::from(value) * SCALE);
@@ -237,11 +204,7 @@ impl RCQR1References {
     pub fn with_noise(mut self, colors: &Grid<RGB>) -> Result<RCQR1References, Error> {
         let processor = Processor::shared()?;
         let out = processor.buffer::<i32>(colors.cells().len())?;
-        let kernel = RCQR1Kernels::noise(
-            &processor.upload(colors.cells().as_flattened())?,
-            &self.upload(processor)?,
-            &out,
-        );
+        let kernel = RCQR1Kernels::noise(&processor.upload(colors.cells().as_flattened())?, &self.upload(processor)?, &out);
         processor.run(kernel, Processor::count(colors.cells().len())?)?;
         let mut distances = out.read()?;
         let place = distances.len() * Self::NOISE_PERCENTILE / 100;
@@ -254,11 +217,7 @@ impl RCQR1References {
 
     /// The composites and, last, the front, on the device.
     fn upload(&self, processor: &Processor) -> Result<Buffer<Int3>, Error> {
-        processor.upload(
-            &self
-                .colors
-                .map(|[red, green, blue]| Int3::new(red, green, blue)),
-        )
+        processor.upload(&self.colors.map(|[red, green, blue]| Int3::new(red, green, blue)))
     }
 }
 
@@ -275,14 +234,9 @@ impl RCQR1Reading {
     /// The center and vertical extent used to group readings into rows.
     fn position(&self) -> (f64, f64, f64) {
         let corners = self.location.and_then(|l| l.corners()).unwrap_or_default();
-        let (x, y) = corners
-            .iter()
-            .fold((0.0, 0.0), |(x, y), (a, b)| (x + a, y + b));
+        let (x, y) = corners.iter().fold((0.0, 0.0), |(x, y), (a, b)| (x + a, y + b));
         let top = corners.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
-        let bottom = corners
-            .iter()
-            .map(|p| p.1)
-            .fold(f64::NEG_INFINITY, f64::max);
+        let bottom = corners.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
         (x / 4.0, y / 4.0, bottom - top)
     }
 
@@ -378,17 +332,12 @@ impl RCQR1 {
     /// The symbol for `segments`, in the smallest QR code version and with
     /// the best mask, among those that show the layer colors.
     pub fn from_segments(segments: &[QRSegment], options: &RCQR1Options) -> Result<RCQR1, Error> {
-        QRCode::candidates(
-            segments,
-            options.error_correction,
-            options.version,
-            options.mask,
-        )?
-        .find_map(|code| match code {
-            Ok(code) => Self::new(code, options.palette).ok().map(Ok),
-            Err(e) => Some(Err(e)),
-        })
-        .unwrap_or(Err(Error::Calibration))
+        QRCode::candidates(segments, options.error_correction, options.version, options.mask)?
+            .find_map(|code| match code {
+                Ok(code) => Self::new(code, options.palette).ok().map(Ok),
+                Err(e) => Some(Err(e)),
+            })
+            .unwrap_or(Err(Error::Calibration))
     }
 
     // Structure
@@ -417,9 +366,7 @@ impl RCQR1 {
     /// If the grid is smaller than a finder pattern with its separator.
     pub fn calibratable(modules: &Grid<bool>) -> bool {
         let last = modules.size() - 1;
-        let dark = Self::calibration_modules()
-            .filter(|(row, column)| modules[(last - row, last - column)])
-            .count();
+        let dark = Self::calibration_modules().filter(|(row, column)| modules[(last - row, last - column)]).count();
         let light = Self::calibration_modules().count() - dark;
         dark >= Self::MIN_CALIBRATION && light >= Self::MIN_CALIBRATION
     }
@@ -443,13 +390,7 @@ impl RCQR1 {
         if modules[(row, column)] {
             return None;
         }
-        Some(
-            Self::partners(self.size(), row, column)
-                .into_iter()
-                .enumerate()
-                .map(|(i, partner)| usize::from(modules[partner]) << i)
-                .sum(),
-        )
+        Some(Self::partners(self.size(), row, column).into_iter().enumerate().map(|(i, partner)| usize::from(modules[partner]) << i).sum())
     }
 
     /// The color of each module.
@@ -462,12 +403,7 @@ impl RCQR1 {
         let processor = Processor::shared()?;
         let out = processor.buffer::<u8>(size * size * 3)?;
         let side = Processor::count(size)?;
-        let kernel = RCQR1Kernels::colors(
-            &processor.upload(&modules)?,
-            side,
-            &processor.upload(&table)?,
-            &out,
-        );
+        let kernel = RCQR1Kernels::colors(&processor.upload(&modules)?, side, &processor.upload(&table)?, &out);
         processor.run(kernel, [side, side])?;
         let colors = out.read()?;
         Ok(Grid::from_fn(size, |row, column| {
@@ -484,34 +420,18 @@ impl RCQR1 {
         let modules = self.code.modules();
         let side = quiet_zone.saturating_mul(2).saturating_add(size);
         // "-0" for no quiet zone would be valid, but not tidy.
-        let start = if quiet_zone > 0 {
-            format!("-{quiet_zone}")
-        } else {
-            "0".to_owned()
-        };
+        let start = if quiet_zone > 0 { format!("-{quiet_zone}") } else { "0".to_owned() };
         let mut out = format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"{start} {start} {side} {side}\" shape-rendering=\"crispEdges\">\n\
              <rect x=\"{start}\" y=\"{start}\" width=\"{side}\" height=\"{side}\" fill=\"{}\"/>\n",
             Self::hex(self.palette.background)
         );
         for (i, &color) in self.palette.layers.iter().enumerate() {
-            let grid = Grid::from_fn(size, |row, column| {
-                modules[Self::partners(size, row, column)[i]]
-            });
+            let grid = Grid::from_fn(size, |row, column| modules[Self::partners(size, row, column)[i]]);
             // Writing to a String cannot fail.
-            let _ = writeln!(
-                out,
-                "<path fill=\"{}\" fill-opacity=\"0.5\" d=\"{}\"/>",
-                Self::hex(color),
-                Self::path(&grid)
-            );
+            let _ = writeln!(out, "<path fill=\"{}\" fill-opacity=\"0.5\" d=\"{}\"/>", Self::hex(color), Self::path(&grid));
         }
-        let _ = writeln!(
-            out,
-            "<path fill=\"{}\" d=\"{}\"/>\n</svg>",
-            Self::hex(self.palette.front),
-            Self::path(modules)
-        );
+        let _ = writeln!(out, "<path fill=\"{}\" d=\"{}\"/>\n</svg>", Self::hex(self.palette.front), Self::path(modules));
         out
     }
 
@@ -527,18 +447,13 @@ impl RCQR1 {
     /// around and stay empty under either fill rule.
     fn path(grid: &Grid<bool>) -> String {
         let size = grid.size() as isize;
-        let filled = |x: isize, y: isize| {
-            (0..size).contains(&x) && (0..size).contains(&y) && grid[(y as usize, x as usize)]
-        };
+        let filled = |x: isize, y: isize| (0..size).contains(&x) && (0..size).contains(&y) && grid[(y as usize, x as usize)];
         let mut out = String::new();
         let mut traced = Grid::new(grid.size(), false);
         for top in 0..size {
             for left in 0..size {
                 // Every outline has an upper edge, and the first one found starts at a corner.
-                if !filled(left, top)
-                    || filled(left, top - 1)
-                    || traced[(top as usize, left as usize)]
-                {
+                if !filled(left, top) || filled(left, top - 1) || traced[(top as usize, left as usize)] {
                     continue;
                 }
                 // Writing to a String cannot fail.
@@ -572,12 +487,7 @@ impl RCQR1 {
     /// The symbol as an image with `module_size` pixels per module.
     pub fn to_raster(&self, module_size: usize, quiet_zone: usize) -> Result<Raster, Error> {
         let margin = quiet_zone.checked_mul(module_size);
-        Raster::from_grid(
-            &self.colors()?,
-            module_size,
-            margin.ok_or(Error::ImageTooLarge)?,
-            self.palette.background,
-        )
+        Raster::from_grid(&self.colors()?, module_size, margin.ok_or(Error::ImageTooLarge)?, self.palette.background)
     }
 
     // Reading
@@ -586,9 +496,7 @@ impl RCQR1 {
     ///
     /// If the image holds several, one of them is read.
     pub fn read(raster: &Raster) -> Result<RCQR1Reading, Error> {
-        QRLocator::read_symbols(raster, false, Self::read_at)?
-            .pop()
-            .ok_or(Error::NotFound)
+        QRLocator::read_symbols(raster, false, Self::read_at)?.pop().ok_or(Error::NotFound)
     }
 
     /// Reads distinct symbols in the image, including copies with the same data.
@@ -609,10 +517,7 @@ impl RCQR1 {
     }
 
     fn read_at(colors: &Grid<RGB>, location: QRLocation) -> Result<RCQR1Reading, Error> {
-        Ok(RCQR1Reading {
-            location: Some(location),
-            ..Self::read_colors(colors)?
-        })
+        Ok(RCQR1Reading { location: Some(location), ..Self::read_colors(colors)? })
     }
 
     /// Reads a symbol from the color of each module, without the quiet zone.
@@ -622,42 +527,24 @@ impl RCQR1 {
     pub fn read_colors(colors: &Grid<RGB>) -> Result<RCQR1Reading, Error> {
         let function = QRCode::function_modules(QRCode::version_of(colors.size())?)?;
         let of = |value: bool| -> Vec<RGB> {
-            function
-                .cells()
-                .iter()
-                .zip(colors.cells())
-                .filter(|(known, _)| **known == Some(value))
-                .map(|(_, &color)| color)
-                .collect()
+            function.cells().iter().zip(colors.cells()).filter(|(known, _)| **known == Some(value)).map(|(_, &color)| color).collect()
         };
         let front = Self::median(&of(true));
         let light = Self::median(&of(false));
-        let own = Grid::from_fn(colors.size(), |row, column| {
-            Self::like_front(colors[(row, column)], front, light)
-        });
+        let own = Grid::from_fn(colors.size(), |row, column| Self::like_front(colors[(row, column)], front, light));
         if let Some(references) = Self::calibrate(colors, front, light) {
             let noisy = references.clone().with_noise(colors)?;
             let (modules, confidence) = Self::reconcile(colors, &noisy, &function, &own)?;
             match QRCode::decode_with_confidence(&modules, &confidence) {
                 Ok(code) => {
-                    return Ok(RCQR1Reading {
-                        restored: Self::differences(&own, code.modules()),
-                        code,
-                        references: Some(references),
-                        location: None,
-                    });
+                    return Ok(RCQR1Reading { restored: Self::differences(&own, code.modules()), code, references: Some(references), location: None });
                 }
                 Err(e) if e.is_of_device() => return Err(e),
                 Err(_) => {}
             }
         }
         let code = QRCode::decode(&own)?;
-        Ok(RCQR1Reading {
-            restored: Self::differences(&own, code.modules()),
-            code,
-            references: None,
-            location: None,
-        })
+        Ok(RCQR1Reading { restored: Self::differences(&own, code.modules()), code, references: None, location: None })
     }
 
     /// The median of each channel; black for no colors.
@@ -670,11 +557,7 @@ impl RCQR1 {
     }
 
     fn differences(a: &Grid<bool>, b: &Grid<bool>) -> usize {
-        a.cells()
-            .iter()
-            .zip(b.cells())
-            .filter(|(x, y)| x != y)
-            .count()
+        a.cells().iter().zip(b.cells()).filter(|(x, y)| x != y).count()
     }
 
     /// Whether a color is nearer to the front than to the usual light module, by luma.
@@ -705,11 +588,8 @@ impl RCQR1 {
                 .collect()
         };
         // The corners in the order of the layers they show: red, green, blue.
-        let corners = [
-            corner(|last, row, column| (last - row, column)),
-            corner(|_, row, column| (row, column)),
-            corner(|last, row, column| (row, last - column)),
-        ];
+        let corners =
+            [corner(|last, row, column| (last - row, column)), corner(|_, row, column| (row, column)), corner(|last, row, column| (row, last - column))];
         if corners.iter().any(|c| c.len() < 2 * Self::MIN_CALIBRATION) {
             return None;
         }
@@ -728,9 +608,7 @@ impl RCQR1 {
             let mut tinted: [Vec<RGB>; LAYERS] = Default::default();
             for ((corner, primary), group) in corners.iter().zip(&primaries).zip(&mut tinted) {
                 for &color in corner {
-                    if Self::color_distance(color, *primary)
-                        < Self::color_distance(color, background)
-                    {
+                    if Self::color_distance(color, *primary) < Self::color_distance(color, background) {
                         group.push(color);
                     } else {
                         plain.push(color);
@@ -765,11 +643,7 @@ impl RCQR1 {
     ) -> Result<(Grid<bool>, Grid<u8>), Error> {
         let size = colors.size();
         assert!(function.size() == size && own.size() == size);
-        let known: Vec<u8> = function
-            .cells()
-            .iter()
-            .map(|known| known.map_or(RCQR1Kernels::UNDECIDED, u8::from))
-            .collect();
+        let known: Vec<u8> = function.cells().iter().map(|known| known.map_or(RCQR1Kernels::UNDECIDED, u8::from)).collect();
         // Squared distances of colors in eighths, and the limits that follow from
         // them, are below 2^28; four of them still fit.
         let limit = i32::try_from(references.limit).unwrap_or(1 << 28);

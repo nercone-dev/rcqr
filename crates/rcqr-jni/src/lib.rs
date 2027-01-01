@@ -23,11 +23,7 @@ use rcqr::{Error, RCQR, RCQRPalette};
 
 /// The colors of a palette of the specification: 0 dark, 1 light, 2 vivid.
 #[jni_mangle("dev.nercone.rcqr.core.RCQRNative")]
-pub fn preset_palette<'local>(
-    mut env: EnvUnowned<'local>,
-    _: JObject<'local>,
-    preset: jint,
-) -> JByteArray<'local> {
+pub fn preset_palette<'local>(mut env: EnvUnowned<'local>, _: JObject<'local>, preset: jint) -> JByteArray<'local> {
     env.with_env(|env| -> Result<_, BridgeError> {
         let palette = match preset {
             0 => RCQRPalette::DARK,
@@ -45,11 +41,7 @@ pub fn preset_palette<'local>(
 /// 0 if a reader could not tell the colors apart, 1 if only readers of RCQR
 /// can be expected to read them, and 2 if ordinary ones can, too.
 #[jni_mangle("dev.nercone.rcqr.core.RCQRNative")]
-pub fn check_palette<'local>(
-    mut env: EnvUnowned<'local>,
-    _: JObject<'local>,
-    palette: JByteArray<'local>,
-) -> jint {
+pub fn check_palette<'local>(mut env: EnvUnowned<'local>, _: JObject<'local>, palette: JByteArray<'local>) -> jint {
     env.with_env(|env| -> Result<_, BridgeError> {
         match Input::palette(env, &palette) {
             Ok(palette) => Ok(1 + jint::from(palette.compatible())),
@@ -123,14 +115,7 @@ pub fn symbol_png<'local>(
 /// Reads all RCQRs and ordinary QR codes in a direct buffer of RGBA pixels, whose
 /// fourth samples mean nothing.
 #[jni_mangle("dev.nercone.rcqr.core.RCQRNative")]
-pub fn read<'local>(
-    mut env: EnvUnowned<'local>,
-    _: JObject<'local>,
-    pixels: JByteBuffer<'local>,
-    width: jint,
-    height: jint,
-    stride: jint,
-) -> JObject<'local> {
+pub fn read<'local>(mut env: EnvUnowned<'local>, _: JObject<'local>, pixels: JByteBuffer<'local>, width: jint, height: jint, stride: jint) -> JObject<'local> {
     env.with_env(|env| -> Result<_, BridgeError> {
         let size = |value: jint| usize::try_from(value).map_err(|_| BridgeError::Argument);
         let (width, height, stride) = (size(width)?, size(height)?, size(stride)?);
@@ -149,11 +134,7 @@ pub fn read<'local>(
 /// `ARGB_8888`, which are not copied on the way.
 #[cfg(target_os = "android")]
 #[jni_mangle("dev.nercone.rcqr.core.RCQRNative")]
-pub fn read_bitmap<'local>(
-    mut env: EnvUnowned<'local>,
-    _: JObject<'local>,
-    bitmap: JObject<'local>,
-) -> JObject<'local> {
+pub fn read_bitmap<'local>(mut env: EnvUnowned<'local>, _: JObject<'local>, bitmap: JObject<'local>) -> JObject<'local> {
     env.with_env(|env| -> Result<_, BridgeError> {
         let raster = LockedBitmap::new(env, &bitmap)?.raster()?;
         Output::readings(env, &raster)

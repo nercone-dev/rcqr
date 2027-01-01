@@ -1,9 +1,6 @@
 use rcqr::helpers::{BCH, BitReader, BitWriter, Grid, Homography, QRMode, RGB, ReedSolomon};
 use rcqr::helpers::{Luma, QRLocator};
-use rcqr::{
-    Error, QRCode, QRErrorCorrection, QRSegment, RCQR, RCQR1, RCQR1Options, RCQR1Palette, RCQRBase,
-    RCQRReading, Raster,
-};
+use rcqr::{Error, QRCode, QRErrorCorrection, QRSegment, RCQR, RCQR1, RCQR1Options, RCQR1Palette, RCQRBase, RCQRReading, Raster};
 
 const VECTORS: &str = include_str!("../testdata/vectors.tsv");
 const DAMAGED: &str = include_str!("../testdata/damaged.tsv");
@@ -17,31 +14,21 @@ struct Row {
 }
 
 fn rows(data: &'static str) -> impl Iterator<Item = Row> {
-    data.lines()
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|line| {
-            let f: Vec<&str> = line.split('\t').collect();
-            let version = f[1].parse().unwrap();
-            let size = QRCode::size_of(version).unwrap();
-            assert_eq!(f[4].len(), size * size);
-            Row {
-                text: f[0],
-                options: RCQR1Options {
-                    error_correction: level(f[2]),
-                    version: Some(version),
-                    mask: Some(f[3].parse().unwrap()),
-                    ..RCQR1Options::default()
-                },
-                modules: Grid::from_fn(size, |r, c| char::from(f[4].as_bytes()[r * size + c])),
-            }
-        })
+    data.lines().filter(|l| !l.is_empty() && !l.starts_with('#')).map(|line| {
+        let f: Vec<&str> = line.split('\t').collect();
+        let version = f[1].parse().unwrap();
+        let size = QRCode::size_of(version).unwrap();
+        assert_eq!(f[4].len(), size * size);
+        Row {
+            text: f[0],
+            options: RCQR1Options { error_correction: level(f[2]), version: Some(version), mask: Some(f[3].parse().unwrap()), ..RCQR1Options::default() },
+            modules: Grid::from_fn(size, |r, c| char::from(f[4].as_bytes()[r * size + c])),
+        }
+    })
 }
 
 fn level(name: &str) -> QRErrorCorrection {
-    QRErrorCorrection::ALL
-        .into_iter()
-        .find(|level| level.name() == name)
-        .unwrap()
+    QRErrorCorrection::ALL.into_iter().find(|level| level.name() == name).unwrap()
 }
 
 fn painted(modules: &Grid<char>, palette: &RCQR1Palette) -> Grid<RGB> {
@@ -113,38 +100,20 @@ fn palettes() {
                     }
                 }
             }
-            assert!(
-                color
-                    .iter()
-                    .zip(exact)
-                    .all(|(&c, e)| (f64::from(c) - e).abs() <= 0.5)
-            );
+            assert!(color.iter().zip(exact).all(|(&c, e)| (f64::from(c) - e).abs() <= 0.5));
         }
-        assert_eq!(
-            RCQR1Palette::new(palette.front(), palette.background(), palette.layers()),
-            Ok(*palette)
-        );
+        assert_eq!(RCQR1Palette::new(palette.front(), palette.background(), palette.layers()), Ok(*palette));
     }
-    assert_eq!(
-        PALETTES.map(|palette| palette.compatible()),
-        [true, true, false]
-    );
+    assert_eq!(PALETTES.map(|palette| palette.compatible()), [true, true, false]);
     let (white, black, red) = ([255; 3], [0; 3], [200, 0, 0]);
     for (front, background, layers) in [
         (white, white, [red; 3]),
         (white, black, [black, red, red]),
         ([128; 3], [200; 3], [white; 3]),
         (white, black, [[1, 0, 0], [2, 0, 0], [4, 0, 0]]),
-        (
-            white,
-            black,
-            [[250, 250, 250], [250, 250, 200], [250, 200, 250]],
-        ),
+        (white, black, [[250, 250, 250], [250, 250, 200], [250, 200, 250]]),
     ] {
-        assert_eq!(
-            RCQR1Palette::new(front, background, layers),
-            Err(Error::Palette)
-        );
+        assert_eq!(RCQR1Palette::new(front, background, layers), Err(Error::Palette));
     }
 }
 
@@ -164,11 +133,7 @@ fn calibration_modules() {
     for version in 2..=40 {
         let function = QRCode::function_modules(version).unwrap();
         let last = function.size() - 1;
-        let count = |value| {
-            RCQR1::calibration_modules()
-                .filter(|(r, c)| function[(last - r, last - c)] == Some(value))
-                .count()
-        };
+        let count = |value| RCQR1::calibration_modules().filter(|(r, c)| function[(last - r, last - c)] == Some(value)).count();
         assert_eq!((count(true), count(false)), (4, 6), "{version}");
     }
 }
@@ -177,10 +142,7 @@ fn calibration_modules() {
 fn images_round_trip() {
     for palette in PALETTES {
         for text in ["", "12345", "こんにちは", &"https://nercone.dev/".repeat(8)] {
-            let options = RCQR1Options {
-                palette,
-                ..RCQR1Options::default()
-            };
+            let options = RCQR1Options { palette, ..RCQR1Options::default() };
             let symbol = RCQR1::from_text_with(text, &options).unwrap();
             let raster = symbol.to_raster(4, 4).unwrap();
             assert_eq!(raster.width(), (symbol.size() + 8) * 4);
@@ -195,10 +157,7 @@ fn images_round_trip() {
 
 #[test]
 fn read_in_any_orientation() {
-    let mut raster = RCQR1::from_text("orientation")
-        .unwrap()
-        .to_raster(3, 4)
-        .unwrap();
+    let mut raster = RCQR1::from_text("orientation").unwrap().to_raster(3, 4).unwrap();
     let side = raster.width();
     let moved = |raster: &Raster, place: fn(usize, usize, usize) -> (usize, usize)| {
         let data = (0..side * side)
@@ -231,21 +190,10 @@ fn symbols_show_the_colors_of_their_layers() {
         let codewords = vec![0; QRCode::total_codewords(1).unwrap()];
         let inverted = QRCode::draw(1, level, mask, &codewords).unwrap();
         let positions = QRCode::data_positions(1).unwrap();
-        let bits: Vec<bool> = positions[12..12 + 17 * 8]
-            .iter()
-            .map(|&position| inverted[position])
-            .collect();
-        let data: Vec<u8> = bits
-            .chunks(8)
-            .map(|bits| bits.iter().fold(0, |byte, &bit| byte << 1 | u8::from(bit)))
-            .collect();
+        let bits: Vec<bool> = positions[12..12 + 17 * 8].iter().map(|&position| inverted[position]).collect();
+        let data: Vec<u8> = bits.chunks(8).map(|bits| bits.iter().fold(0, |byte, &bit| byte << 1 | u8::from(bit))).collect();
         let make = |version, mask| {
-            let options = RCQR1Options {
-                error_correction: level,
-                version,
-                mask,
-                ..RCQR1Options::default()
-            };
+            let options = RCQR1Options { error_correction: level, version, mask, ..RCQR1Options::default() };
             RCQR1::from_bytes(&data, &options)
         };
         match make(Some(1), Some(mask)) {
@@ -275,13 +223,7 @@ fn confidence_has_to_fit() {
 // spec/v1.md section 7
 #[test]
 fn ordinary_qr_codes_are_read_as_such() {
-    let code = QRCode::encode(
-        &[QRSegment::byte("ordinary")],
-        QRErrorCorrection::M,
-        None,
-        None,
-    )
-    .unwrap();
+    let code = QRCode::encode(&[QRSegment::byte("ordinary")], QRErrorCorrection::M, None, None).unwrap();
     let side = (code.size() + 8) * 3;
     for (front, background) in [([0; 3], [255; 3]), ([255; 3], [0; 3])] {
         let data = (0..side * side)
@@ -309,9 +251,7 @@ fn noise_is_not_read() {
         assert!(RCQR1::read_colors(&grid).is_err());
     }
     for (width, height) in [(1, 1), (90, 70), (400, 3), (3, 400)] {
-        let data = (0..width * height * 3)
-            .map(|_| random.below(256) as u8)
-            .collect();
+        let data = (0..width * height * 3).map(|_| random.below(256) as u8).collect();
         assert!(RCQR1::read(&Raster::new(width, height, data).unwrap()).is_err());
     }
 }
@@ -352,12 +292,7 @@ fn groups(cells: &Grid<bool>) -> usize {
             if r < cells.size() && c < cells.size() && left[(r, c)] {
                 left[(r, c)] = false;
                 // Beyond the first row or column, the place wraps to one outside the grid.
-                reached.extend([
-                    (r.wrapping_sub(1), c),
-                    (r + 1, c),
-                    (r, c.wrapping_sub(1)),
-                    (r, c + 1),
-                ]);
+                reached.extend([(r.wrapping_sub(1), c), (r + 1, c), (r, c.wrapping_sub(1)), (r, c + 1)]);
             }
         }
     }
@@ -368,10 +303,7 @@ fn groups(cells: &Grid<bool>) -> usize {
 #[test]
 fn svg_shapes() {
     for version in [2, 7, 40] {
-        let options = RCQR1Options {
-            version: Some(version),
-            ..RCQR1Options::default()
-        };
+        let options = RCQR1Options { version: Some(version), ..RCQR1Options::default() };
         let symbol = RCQR1::from_text_with("https://nercone.dev/", &options).unwrap();
         let size = symbol.size();
         let modules = symbol.code().modules();
@@ -383,11 +315,7 @@ fn svg_shapes() {
             modules.clone(),
         ];
         let svg = symbol.to_svg(4);
-        let paths: Vec<&str> = svg
-            .split(" d=\"")
-            .skip(1)
-            .map(|rest| rest.split_once('"').unwrap().0)
-            .collect();
+        let paths: Vec<&str> = svg.split(" d=\"").skip(1).map(|rest| rest.split_once('"').unwrap().0).collect();
         assert_eq!(paths.len(), expected.len());
         for (data, cells) in paths.into_iter().zip(&expected) {
             let covered = |r: i32, c: i32| {
@@ -449,10 +377,7 @@ fn common_interface() {
         assert_eq!(T::VERSION, 1);
         let reading = T::read(&symbol.to_raster().unwrap()).unwrap();
         assert_eq!(reading.code(), symbol.code());
-        T::read_colors(&symbol.colors().unwrap())
-            .unwrap()
-            .text()
-            .unwrap()
+        T::read_colors(&symbol.colors().unwrap()).unwrap().text().unwrap()
     }
     assert_eq!(round_trip::<RCQR>("interface"), "interface");
 }
@@ -464,21 +389,14 @@ fn invalid_arguments_are_rejected() {
     assert_eq!(symbol.to_raster(1000, 4), Err(Error::ImageTooLarge));
     assert_eq!(symbol.to_raster(1, usize::MAX), Err(Error::ImageTooLarge));
     let with = |version, mask| {
-        let options = RCQR1Options {
-            version,
-            mask,
-            ..RCQR1Options::default()
-        };
+        let options = RCQR1Options { version, mask, ..RCQR1Options::default() };
         RCQR1::from_text_with("a", &options).err()
     };
     assert_eq!(with(None, Some(8)), Some(Error::Mask));
     assert_eq!(with(Some(0), None), Some(Error::Version));
     assert_eq!(with(Some(41), None), Some(Error::Version));
     for size in [0, 1, 17, 22] {
-        assert_eq!(
-            RCQR1::read_colors(&Grid::new(size, [0; 3])).err(),
-            Some(Error::SymbolSize)
-        );
+        assert_eq!(RCQR1::read_colors(&Grid::new(size, [0; 3])).err(), Some(Error::SymbolSize));
     }
     assert_eq!(Raster::new(0, 0, Vec::new()), Err(Error::ImageData));
     assert_eq!(Raster::from_png(b"GIF89a"), Err(Error::NotPNG));
@@ -488,10 +406,7 @@ fn invalid_arguments_are_rejected() {
     damaged[place] ^= 1;
     assert_eq!(Raster::from_png(&damaged), Err(Error::InvalidPNG));
     let png = symbol.to_raster(1, 4).unwrap().to_png().unwrap();
-    assert_eq!(
-        Raster::from_png_within(&png, 28 * 29),
-        Err(Error::ImageTooLarge)
-    );
+    assert_eq!(Raster::from_png_within(&png, 28 * 29), Err(Error::ImageTooLarge));
     for end in 0..png.len() {
         assert!(Raster::from_png(&png[..end]).is_err(), "{end}");
     }
@@ -503,16 +418,10 @@ fn qr_code_example() {
     let mut expected = vec![0x10, 0x20, 0x0C, 0x56, 0x61, 0x80];
     expected.extend([0xEC, 0x11].repeat(5));
     let checks = [0xA5, 0x24, 0xD4, 0xC1, 0xED, 0x36, 0xC7, 0x87, 0x2C, 0x55];
-    assert_eq!(
-        ReedSolomon::new(0x11D, 0).encode(&expected, 10).unwrap(),
-        checks
-    );
+    assert_eq!(ReedSolomon::new(0x11D, 0).encode(&expected, 10).unwrap(), checks);
     expected.extend(checks);
     let segments = [QRSegment::numeric("01234567").unwrap()];
-    assert_eq!(
-        QRCode::encode_codewords(&segments, 1, QRErrorCorrection::M).unwrap(),
-        expected
-    );
+    assert_eq!(QRCode::encode_codewords(&segments, 1, QRErrorCorrection::M).unwrap(), expected);
 }
 
 #[test]
@@ -522,9 +431,7 @@ fn reed_solomon_corrects_up_to_its_capacity() {
         let code = ReedSolomon::new(0x11D, first_root);
         for _ in 0..500 {
             let checks = 1 + random.below(30);
-            let data: Vec<u8> = (0..1 + random.below(60))
-                .map(|_| random.below(256) as u8)
-                .collect();
+            let data: Vec<u8> = (0..1 + random.below(60)).map(|_| random.below(256) as u8).collect();
             let mut block = data.clone();
             block.extend(code.encode(&data, checks).unwrap());
             let erased = random.below(checks + 1);
@@ -539,9 +446,7 @@ fn reed_solomon_corrects_up_to_its_capacity() {
             for &place in &places {
                 damaged[place] ^= 1 + random.below(255) as u8;
             }
-            let changed = code
-                .decode(&mut damaged, checks, &places[..erased], 0)
-                .unwrap();
+            let changed = code.decode(&mut damaged, checks, &places[..erased], 0).unwrap();
             assert_eq!(damaged, block);
             places.sort_unstable();
             assert_eq!(changed, places);
@@ -550,10 +455,7 @@ fn reed_solomon_corrects_up_to_its_capacity() {
     let mut block = [1; 10];
     let code = ReedSolomon::new(0x11D, 0);
     for erasures in [&[10][..], &[0, 0]] {
-        assert_eq!(
-            code.decode(&mut block, 4, erasures, 0),
-            Err(Error::ErasurePosition)
-        );
+        assert_eq!(code.decode(&mut block, 4, erasures, 0), Err(Error::ErasurePosition));
     }
     assert_eq!(code.decode(&mut block, 11, &[], 0), Err(Error::BlockLength));
     assert_eq!(code.encode(&[0; 250], 6), Err(Error::BlockLength));
@@ -576,28 +478,14 @@ fn format_and_version_information() {
 
 #[test]
 fn structure_of_qr_codes() {
-    for (version, name, capacity) in [
-        (1, "L", 19),
-        (1, "H", 9),
-        (5, "Q", 62),
-        (7, "M", 124),
-        (32, "H", 845),
-        (40, "L", 2956),
-        (40, "M", 2334),
-        (40, "Q", 1666),
-        (40, "H", 1276),
-    ] {
+    for (version, name, capacity) in
+        [(1, "L", 19), (1, "H", 9), (5, "Q", 62), (7, "M", 124), (32, "H", 845), (40, "L", 2956), (40, "M", 2334), (40, "Q", 1666), (40, "H", 1276)]
+    {
         assert_eq!(QRCode::data_codewords(version, level(name)), Ok(capacity));
     }
-    assert_eq!(
-        QRCode::alignment_centers(32),
-        Ok(vec![6, 34, 60, 86, 112, 138])
-    );
+    assert_eq!(QRCode::alignment_centers(32), Ok(vec![6, 34, 60, 86, 112, 138]));
     for (version, remainder) in [(1, 0), (2, 7), (7, 0), (14, 3), (21, 4), (28, 3), (35, 0)] {
-        assert_eq!(
-            QRCode::data_positions(version).unwrap().len(),
-            QRCode::total_codewords(version).unwrap() * 8 + remainder
-        );
+        assert_eq!(QRCode::data_positions(version).unwrap().len(), QRCode::total_codewords(version).unwrap() * 8 + remainder);
     }
 }
 
@@ -627,10 +515,7 @@ fn segments_round_trip_in_every_count_width() {
     assert_eq!(QRSegment::alphanumeric("abc"), Err(Error::Alphanumeric));
     assert_eq!(QRSegment::kanji("abc"), Err(Error::Kanji));
     assert_eq!(QRSegment::eci(1_000_000), Err(Error::Segment));
-    assert_eq!(
-        QRSegment::read_all(&[0b0110_0000], 1),
-        Err(Error::ModeIndicator)
-    );
+    assert_eq!(QRSegment::read_all(&[0b0110_0000], 1), Err(Error::ModeIndicator));
     assert_eq!(QRSegment::read_all(&[0x40, 0x30], 1), Err(Error::EndOfData));
     assert_eq!(BitReader::new(&[0]).read(9), Err(Error::EndOfData));
 }
@@ -650,22 +535,12 @@ fn text_uses_the_announced_character_set() {
     let kanji = [0x8A, 0xBF, 0x8E, 0x9A];
     assert_eq!(text(&[eci(20), QRSegment::byte(kanji)]).unwrap(), "漢字");
     // A character may span two segments.
-    let split = [
-        eci(26),
-        QRSegment::byte([0xE6, 0x97]),
-        QRSegment::byte([0xA5]),
-    ];
+    let split = [eci(26), QRSegment::byte([0xE6, 0x97]), QRSegment::byte([0xA5])];
     assert_eq!(text(&split).unwrap(), "日");
-    let fnc1 = [
-        QRSegment::new(QRMode::FNC1First, Vec::new(), 0).unwrap(),
-        QRSegment::alphanumeric("10A%21B%%C").unwrap(),
-    ];
+    let fnc1 = [QRSegment::new(QRMode::FNC1First, Vec::new(), 0).unwrap(), QRSegment::alphanumeric("10A%21B%%C").unwrap()];
     assert_eq!(text(&fnc1).unwrap(), "10A\x1d21B%C");
     assert_eq!(text(&[eci(26), QRSegment::byte([0xFF])]), Err(Error::Text));
-    assert_eq!(
-        text(&[eci(899), QRSegment::byte([0])]),
-        Err(Error::CharacterSet(899))
-    );
+    assert_eq!(text(&[eci(899), QRSegment::byte([0])]), Err(Error::CharacterSet(899)));
 }
 
 #[test]
@@ -678,10 +553,7 @@ fn homography_maps_its_points() {
         assert!((a - u).abs() < 1e-9 && (b - v).abs() < 1e-9);
     }
     let line = [(0.0, 0.0), (1.0, 1.0), (2.0, 2.0), (3.0, 3.0)];
-    assert_eq!(
-        Homography::from_points(&line, &target),
-        Err(Error::Homography)
-    );
+    assert_eq!(Homography::from_points(&line, &target), Err(Error::Homography));
 }
 
 /// `raster` shrunk to `side` pixels, each the mean of the area it covers.
@@ -694,10 +566,7 @@ fn shrunk(raster: &Raster, side: usize) -> Raster {
     };
     let covered = |place: usize| {
         let start = (place as f64 * scale) as usize;
-        start
-            ..((place as f64 + 1.0) * scale)
-                .ceil()
-                .min(raster.width() as f64) as usize
+        start..((place as f64 + 1.0) * scale).ceil().min(raster.width() as f64) as usize
     };
     let mut data = Vec::new();
     for y in 0..side {
@@ -720,15 +589,8 @@ fn shrunk(raster: &Raster, side: usize) -> Raster {
 #[test]
 fn small_modules_are_read() {
     for palette in [RCQR1Palette::DARK, RCQR1Palette::LIGHT] {
-        for text in [
-            "small",
-            "https://nercone.dev/",
-            &"https://nercone.dev/".repeat(4),
-        ] {
-            let options = RCQR1Options {
-                palette,
-                ..RCQR1Options::default()
-            };
+        for text in ["small", "https://nercone.dev/", &"https://nercone.dev/".repeat(4)] {
+            let options = RCQR1Options { palette, ..RCQR1Options::default() };
             let symbol = RCQR1::from_text_with(text, &options).unwrap();
             let raster = symbol.to_raster(8, 4).unwrap();
             for module in [1.5, 1.6, 1.8, 2.3] {
@@ -742,9 +604,7 @@ fn small_modules_are_read() {
 
 /// `raster` with a rectangle of modules, counted from the top left of the symbol, in one color.
 fn covered(raster: &Raster, module: usize, rows: [usize; 2], columns: [usize; 2]) -> Raster {
-    let inside = |place: usize, [from, to]: [usize; 2]| {
-        ((from + 4) * module..(to + 4) * module).contains(&place)
-    };
+    let inside = |place: usize, [from, to]: [usize; 2]| ((from + 4) * module..(to + 4) * module).contains(&place);
     let width = raster.width();
     let data = (0..width * raster.height())
         .flat_map(|i| match (i % width, i / width) {
@@ -758,24 +618,15 @@ fn covered(raster: &Raster, module: usize, rows: [usize; 2], columns: [usize; 2]
 #[test]
 fn one_finder_pattern_may_be_covered() {
     for palette in [RCQR1Palette::DARK, RCQR1Palette::LIGHT] {
-        for text in [
-            "covered",
-            "https://nercone.dev/",
-            &"https://nercone.dev/".repeat(6),
-        ] {
-            let options = RCQR1Options {
-                palette,
-                ..RCQR1Options::default()
-            };
+        for text in ["covered", "https://nercone.dev/", &"https://nercone.dev/".repeat(6)] {
+            let options = RCQR1Options { palette, ..RCQR1Options::default() };
             let symbol = RCQR1::from_text_with(text, &options).unwrap();
             let raster = symbol.to_raster(6, 4).unwrap();
             let far = symbol.size() - 7;
             for (row, column) in [(0, 0), (0, far), (far, 0)] {
                 for part in [2, 7] {
                     let image = covered(&raster, 6, [row, row + 7], [column, column + part]);
-                    let reading = RCQR1::read(&image).unwrap_or_else(|e| {
-                        panic!("{e}: {text} {row} {column} {part} {palette:?}")
-                    });
+                    let reading = RCQR1::read(&image).unwrap_or_else(|e| panic!("{e}: {text} {row} {column} {part} {palette:?}"));
                     assert_eq!(reading.text().unwrap(), text);
                     assert_eq!(reading.code().modules(), symbol.code().modules());
                 }
@@ -788,13 +639,7 @@ fn one_finder_pattern_may_be_covered() {
 #[test]
 fn one_copy_of_the_format_information_may_be_lost() {
     let mut random = Random(11);
-    let code = QRCode::encode(
-        &[QRSegment::byte("format")],
-        QRErrorCorrection::Q,
-        None,
-        None,
-    )
-    .unwrap();
+    let code = QRCode::encode(&[QRSegment::byte("format")], QRErrorCorrection::Q, None, None).unwrap();
     for positions in QRCode::format_positions(code.version()).unwrap() {
         for _ in 0..300 {
             let mut modules = code.modules().clone();
@@ -810,11 +655,7 @@ fn one_copy_of_the_format_information_may_be_lost() {
 fn pixel_with(extra: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
     let png = Raster::new(1, 1, vec![255; 3]).unwrap().to_png().unwrap();
     let checksum = |data: &[u8]| {
-        !data.iter().fold(u32::MAX, |crc, &byte| {
-            (0..8).fold(crc ^ u32::from(byte), |crc, _| {
-                crc >> 1 ^ (0xEDB8_8320 & (crc & 1).wrapping_neg())
-            })
-        })
+        !data.iter().fold(u32::MAX, |crc, &byte| (0..8).fold(crc ^ u32::from(byte), |crc, _| crc >> 1 ^ (0xEDB8_8320 & (crc & 1).wrapping_neg())))
     };
     // The signature and the header take 33 bytes.
     let mut out = png[..33].to_vec();
@@ -839,14 +680,7 @@ fn metadata_does_not_count_as_pixels() {
 #[test]
 fn luma_between_pixels() {
     let luma = Luma::new(2, 2, vec![0, 100, 200, 100]);
-    for ((x, y), value) in [
-        ((0.5, 0.5), 0.0),
-        ((1.5, 0.5), 100.0),
-        ((1.0, 0.5), 50.0),
-        ((0.5, 1.0), 100.0),
-        ((1.0, 1.0), 100.0),
-        ((-9.0, 9.0), 200.0),
-    ] {
+    for ((x, y), value) in [((0.5, 0.5), 0.0), ((1.5, 0.5), 100.0), ((1.0, 0.5), 50.0), ((0.5, 1.0), 100.0), ((1.0, 1.0), 100.0), ((-9.0, 9.0), 200.0)] {
         assert_eq!(luma.at(x, y), value);
     }
 }
@@ -870,11 +704,7 @@ fn readings_tell_where_the_symbol_is() {
     let reading = RCQR1::read(&raster).unwrap();
     let corners = reading.location().unwrap().corners().unwrap();
     let (near, far) = (32.0, 32.0 + 8.0 * symbol.size() as f64);
-    for ((x, y), (ex, ey)) in
-        corners
-            .into_iter()
-            .zip([(near, near), (far, near), (near, far), (far, far)])
-    {
+    for ((x, y), (ex, ey)) in corners.into_iter().zip([(near, near), (far, near), (near, far), (far, far)]) {
         assert!((x - ex).hypot(y - ey) < 1.0, "{x} {y}");
     }
     let colors = symbol.colors().unwrap();

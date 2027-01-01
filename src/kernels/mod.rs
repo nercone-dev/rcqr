@@ -34,10 +34,6 @@ impl Kernels {
         ReedSolomonKernels::rehearse(device)?;
         QRCodeKernels::rehearse(device)?;
         RCQR1Kernels::rehearse(device)?;
-        if device.info().float64 {
-            QRLocatorKernels::rehearse::<f64>(device)
-        } else {
-            QRLocatorKernels::rehearse::<f32>(device)
-        }
+        if device.info().float64 { QRLocatorKernels::rehearse::<f64>(device) } else { QRLocatorKernels::rehearse::<f32>(device) }
     }
 }

@@ -9,10 +9,7 @@ pub struct Grid<T> {
 
 impl<T: Clone> Grid<T> {
     pub fn new(size: usize, value: T) -> Grid<T> {
-        Grid {
-            size,
-            cells: vec![value; size * size],
-        }
+        Grid { size, cells: vec![value; size * size] }
     }
 }
 

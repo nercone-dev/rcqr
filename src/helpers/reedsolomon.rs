@@ -50,11 +50,7 @@ impl ReedSolomon {
             i += 1;
         }
         assert!(value == 1);
-        ReedSolomon {
-            exp,
-            log,
-            first_root,
-        }
+        ReedSolomon { exp, log, first_root }
     }
 
     pub fn multiply(&self, a: u8, b: u8) -> u8 {
@@ -81,9 +77,7 @@ impl ReedSolomon {
 
     /// The generator polynomial for `checks` check symbols, highest power first.
     pub fn generator(&self, checks: usize) -> Vec<u8> {
-        (0..checks).fold(vec![1], |out, i| {
-            self.product(&out, &[1, self.power(self.first_root + i)])
-        })
+        (0..checks).fold(vec![1], |out, i| self.product(&out, &[1, self.power(self.first_root + i)]))
     }
 
     /// The room for the polynomials of a code, of those that kernels are compiled for.
@@ -96,10 +90,7 @@ impl ReedSolomon {
     /// The tables of the field on the device: the powers, twice after
     /// another so that sums of two exponents fit, and the exponents.
     fn tables(&self, processor: &Processor) -> Result<[Buffer<u8>; 2], Error> {
-        Ok([
-            processor.upload(&[self.exp, self.exp].concat())?,
-            processor.upload(&self.log)?,
-        ])
+        Ok([processor.upload(&[self.exp, self.exp].concat())?, processor.upload(&self.log)?])
     }
 
     /// Blocks one after another, and where each begins, with the end of the last.
@@ -159,23 +150,11 @@ impl ReedSolomon {
     /// `2 * t + erasures.len() <= checks - reserve`; the reserved check
     /// symbols only detect. Returns the indexes of the symbols that changed.
     /// If the block cannot be corrected, it is left as it was.
-    pub fn decode(
-        &self,
-        block: &mut [u8],
-        checks: usize,
-        erasures: &[usize],
-        reserve: usize,
-    ) -> Result<Vec<usize>, Error> {
-        let attempt = RSAttempt {
-            block,
-            erasures,
-            reserve,
-        };
+    pub fn decode(&self, block: &mut [u8], checks: usize, erasures: &[usize], reserve: usize) -> Result<Vec<usize>, Error> {
+        let attempt = RSAttempt { block, erasures, reserve };
         let corrected = self.decode_all(&[attempt], checks)?.pop().flatten();
         let corrected = corrected.ok_or(Error::TooManyErrors)?;
-        let changed = (0..block.len())
-            .filter(|&i| corrected[i] != block[i])
-            .collect();
+        let changed = (0..block.len()).filter(|&i| corrected[i] != block[i]).collect();
         block.copy_from_slice(&corrected);
         Ok(changed)
     }
@@ -184,11 +163,7 @@ impl ReedSolomon {
     /// `None` if it cannot be corrected that way.
     ///
     /// Attempts for the same block may share its memory, which makes them cheaper.
-    pub fn decode_all(
-        &self,
-        attempts: &[RSAttempt],
-        checks: usize,
-    ) -> Result<Vec<Option<Vec<u8>>>, Error> {
+    pub fn decode_all(&self, attempts: &[RSAttempt], checks: usize) -> Result<Vec<Option<Vec<u8>>>, Error> {
         let mut blocks: Vec<&[u8]> = Vec::new();
         let mut numbers = Vec::with_capacity(attempts.len());
         let mut erasures = Vec::new();
@@ -210,9 +185,7 @@ impl ReedSolomon {
             // Without check symbols to spare, only blocks that are right pass: a
             // locator without errors does not explain any.
             limits.push(checks.saturating_sub(attempt.reserve) as u32);
-            let known = blocks
-                .last()
-                .is_some_and(|last| std::ptr::eq(*last, attempt.block));
+            let known = blocks.last().is_some_and(|last| std::ptr::eq(*last, attempt.block));
             if !known {
                 blocks.push(attempt.block);
             }
@@ -251,10 +224,6 @@ impl ReedSolomon {
         processor.run(kernel, Processor::count(attempts.len())?)?;
         let (out, successes) = (out.read()?, successes.read()?);
         let results = attempts.iter().zip(successes).zip(out.chunks(width));
-        Ok(results
-            .map(|((attempt, success), corrected)| {
-                (success == 1).then(|| corrected[..attempt.block.len()].to_vec())
-            })
-            .collect())
+        Ok(results.map(|((attempt, success), corrected)| (success == 1).then(|| corrected[..attempt.block.len()].to_vec())).collect())
     }
 }

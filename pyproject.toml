@@ -12,7 +12,7 @@ requires-python = ">=3.8"
 dependencies = []
 
 [project.urls]
-'GitHub' = 'https://github.com/nercone-dev/rcqr/'
+GitHub = 'https://github.com/nercone-dev/rcqr/'
 
 [project.scripts]
 rcqr = "rcqr.cli:main"

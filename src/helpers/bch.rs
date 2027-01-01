@@ -20,11 +20,7 @@ impl BCH {
     pub const fn new(generator: u32, data_bits: u32, mask: u32) -> BCH {
         assert!(generator > 0 && data_bits > 0 && data_bits <= 16);
         assert!(data_bits + generator.ilog2() <= 32);
-        BCH {
-            generator,
-            data_bits,
-            mask,
-        }
+        BCH { generator, data_bits, mask }
     }
 
     pub const fn check_bits(&self) -> u32 {
@@ -60,11 +56,7 @@ impl BCH {
 
     /// The smallest number of bits in which two codewords differ.
     pub fn distance(&self) -> u32 {
-        self.codewords()
-            .skip(1)
-            .map(|word| (word ^ self.mask).count_ones())
-            .min()
-            .unwrap_or(0)
+        self.codewords().skip(1).map(|word| (word ^ self.mask).count_ones()).min().unwrap_or(0)
     }
 
     /// The data of a codeword received as one or more copies.
@@ -77,10 +69,7 @@ impl BCH {
         let erasures: u32 = copies.iter().map(|(_, erased)| erased.count_ones()).sum();
         let limit = self.distance() * copies.len() as u32;
         self.codewords().zip(0..).find_map(|(codeword, data)| {
-            let errors: u32 = copies
-                .iter()
-                .map(|(word, erased)| ((word ^ codeword) & !erased).count_ones())
-                .sum();
+            let errors: u32 = copies.iter().map(|(word, erased)| ((word ^ codeword) & !erased).count_ones()).sum();
             (2 * errors + erasures < limit).then_some(data)
         })
     }

@@ -18,26 +18,15 @@ pub enum QRMode {
 }
 
 impl QRMode {
-    pub const ALL: [QRMode; 8] = [
-        QRMode::Numeric,
-        QRMode::Alphanumeric,
-        QRMode::StructuredAppend,
-        QRMode::Byte,
-        QRMode::FNC1First,
-        QRMode::ECI,
-        QRMode::Kanji,
-        QRMode::FNC1Second,
-    ];
+    pub const ALL: [QRMode; 8] =
+        [QRMode::Numeric, QRMode::Alphanumeric, QRMode::StructuredAppend, QRMode::Byte, QRMode::FNC1First, QRMode::ECI, QRMode::Kanji, QRMode::FNC1Second];
 
     pub fn indicator(self) -> u32 {
         u32::from(self as u8)
     }
 
     pub fn from_indicator(indicator: u32) -> Result<QRMode, Error> {
-        Self::ALL
-            .into_iter()
-            .find(|mode| mode.indicator() == indicator)
-            .ok_or(Error::ModeIndicator)
+        Self::ALL.into_iter().find(|mode| mode.indicator() == indicator).ok_or(Error::ModeIndicator)
     }
 
     /// The bits of the character count in a symbol of `version`, for the
@@ -132,11 +121,7 @@ impl QRSegment {
     }
 
     pub fn byte(data: impl Into<Vec<u8>>) -> QRSegment {
-        QRSegment {
-            mode: QRMode::Byte,
-            data: data.into(),
-            number: 0,
-        }
+        QRSegment { mode: QRMode::Byte, data: data.into(), number: 0 }
     }
 
     pub fn kanji(text: &str) -> Result<QRSegment, Error> {
@@ -163,11 +148,7 @@ impl QRSegment {
         }
         let mut out = Vec::new();
         if !text.is_ascii() {
-            out.push(QRSegment {
-                mode: QRMode::ECI,
-                data: Vec::new(),
-                number: Self::ECI_UTF8,
-            });
+            out.push(QRSegment { mode: QRMode::ECI, data: Vec::new(), number: Self::ECI_UTF8 });
         }
         out.push(Self::byte(text));
         out
@@ -194,11 +175,7 @@ impl QRSegment {
     }
 
     fn alphanumeric_value(byte: u8) -> Result<u32, Error> {
-        Self::ALPHANUMERIC
-            .iter()
-            .position(|&b| b == byte)
-            .map(|value| value as u32)
-            .ok_or(Error::Alphanumeric)
+        Self::ALPHANUMERIC.iter().position(|&b| b == byte).map(|value| value as u32).ok_or(Error::Alphanumeric)
     }
 
     /// Appends the segment in the form it has in a symbol of `version`.
@@ -211,9 +188,7 @@ impl QRSegment {
         match self.mode {
             QRMode::Numeric => {
                 for group in self.data.chunks(3) {
-                    let value = group
-                        .iter()
-                        .fold(0, |value, &b| value * 10 + u32::from(b - b'0'));
+                    let value = group.iter().fold(0, |value, &b| value * 10 + u32::from(b - b'0'));
                     out.write(value, group.len() as u32 * 3 + 1)?;
                 }
             }
@@ -270,11 +245,7 @@ impl QRSegment {
     }
 
     /// Reads one segment whose mode indicator has been read.
-    pub fn read(
-        reader: &mut BitReader<'_>,
-        mode: QRMode,
-        version: usize,
-    ) -> Result<QRSegment, Error> {
+    pub fn read(reader: &mut BitReader<'_>, mode: QRMode, version: usize) -> Result<QRSegment, Error> {
         let mut count = match mode.count_bits(version) {
             Some(width) => reader.read(width)?,
             None => 0,
@@ -404,10 +375,7 @@ impl QRSegment {
         match charset {
             None => Ok(utf8.unwrap_or_else(|_| latin1())),
             Some(n) if Self::ECI_LATIN1.contains(&n) => Ok(latin1()),
-            Some(Self::ECI_SHIFT_JIS) => SHIFT_JIS
-                .decode_without_bom_handling_and_without_replacement(data)
-                .map(|text| text.into_owned())
-                .ok_or(Error::Text),
+            Some(Self::ECI_SHIFT_JIS) => SHIFT_JIS.decode_without_bom_handling_and_without_replacement(data).map(|text| text.into_owned()).ok_or(Error::Text),
             Some(Self::ECI_UTF8) => utf8.map_err(|_| Error::Text),
             Some(Self::ECI_ASCII) if data.is_ascii() => utf8.map_err(|_| Error::Text),
             Some(Self::ECI_ASCII) => Err(Error::Text),

@@ -26,11 +26,7 @@ impl Luma {
     /// As [`Self::new`] does.
     pub fn from_mirrored(width: usize, height: usize, data: Mirrored<u8>) -> Luma {
         assert!(!data.is_empty() && width.checked_mul(height) == Some(data.len()));
-        Luma {
-            width,
-            height,
-            data,
-        }
+        Luma { width, height, data }
     }
 
     pub fn width(&self) -> usize {

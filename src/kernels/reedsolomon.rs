@@ -31,15 +31,7 @@ impl ReedSolomonKernels {
     /// The check symbols of each block. `generator` is the generator
     /// polynomial with the highest power first, without its leading 1.
     #[kernel]
-    pub fn encode(
-        #[constant] room: u32,
-        exp: &[u8],
-        log: &[u8],
-        generator: &[u8],
-        symbols: &[u8],
-        starts: &[u32],
-        out: &mut [u8],
-    ) {
+    pub fn encode(#[constant] room: u32, exp: &[u8], log: &[u8], generator: &[u8], symbols: &[u8], starts: &[u32], out: &mut [u8]) {
         let block = Global::id().x;
         let checks = generator.len();
         // A ring that begins at `head`, so that nothing has to move.
@@ -53,20 +45,12 @@ impl ReedSolomonKernels {
                 head = 0;
             }
             for i in 0..checks {
-                let place = if head + i >= checks {
-                    head + i - checks
-                } else {
-                    head + i
-                };
+                let place = if head + i >= checks { head + i - checks } else { head + i };
                 rest[place] ^= ReedSolomonKernels::multiply(exp, log, generator[i] as u32, factor);
             }
         }
         for i in 0..checks {
-            let place = if head + i >= checks {
-                head + i - checks
-            } else {
-                head + i
-            };
+            let place = if head + i >= checks { head + i - checks } else { head + i };
             out[block * checks + i] = rest[place] as u8;
         }
     }
@@ -109,8 +93,7 @@ impl ReedSolomonKernels {
             let root = exp[(first_root + i) % 255] as u32;
             let mut value = 0u32;
             for j in 0..size {
-                value =
-                    ReedSolomonKernels::multiply(exp, log, value, root) ^ symbols[start + j] as u32;
+                value = ReedSolomonKernels::multiply(exp, log, value, root) ^ symbols[start + j] as u32;
             }
             syndromes[i] = value;
             any |= value;
@@ -243,10 +226,7 @@ impl ReedSolomonKernels {
         for room in Self::ROOMS {
             let encode = Self::encode(room, &bytes, &bytes, &bytes, &bytes, &words, &out);
             device.run(encode, 1)?;
-            let decode = Self::decode(
-                room, &bytes, &bytes, 0, 1, 1, &bytes, &words, &words, &words, &words, &words,
-                &out, &successes,
-            );
+            let decode = Self::decode(room, &bytes, &bytes, 0, 1, 1, &bytes, &words, &words, &words, &words, &words, &out, &successes);
             device.run(decode, 1)?;
         }
         Ok(())

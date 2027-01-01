@@ -51,14 +51,7 @@ impl TryFrom<&RCQR1Reading> for Details {
 
 /// # Safety
 /// The bytes must be readable and unchanged for this call, or pixels NULL.
-unsafe fn image(
-    pixels: *const u8,
-    length: usize,
-    width: usize,
-    height: usize,
-    stride: usize,
-    format: u32,
-) -> Result<Raster, Status> {
+unsafe fn image(pixels: *const u8, length: usize, width: usize, height: usize, stride: usize, format: u32) -> Result<Raster, Status> {
     if pixels.is_null() || length > isize::MAX as usize {
         return Err(Status::InvalidArgument);
     }
@@ -71,10 +64,7 @@ unsafe fn image(
         5 => PixelFormat::BGRX,
         _ => return Err(Status::InvalidArgument),
     };
-    if width
-        .checked_mul(height)
-        .is_none_or(|n| n > Raster::MAX_PIXELS)
-    {
+    if width.checked_mul(height).is_none_or(|n| n > Raster::MAX_PIXELS) {
         return Err(Status::TooLarge);
     }
     // SAFETY: as the caller promises.
@@ -120,14 +110,9 @@ pub unsafe extern "C" fn rcqr_readings_count(readings: *const Readings) -> usize
 /// `readings` is NULL or a live collection. The result may be used only
 /// while the collection lives and must not be freed separately.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rcqr_readings_get(
-    readings: *const Readings,
-    index: usize,
-) -> *const Reading {
+pub unsafe extern "C" fn rcqr_readings_get(readings: *const Readings, index: usize) -> *const Reading {
     // SAFETY: as the caller promises.
-    unsafe { readings.as_ref() }
-        .and_then(|list| list.0.get(index))
-        .map_or(std::ptr::null(), std::ptr::from_ref)
+    unsafe { readings.as_ref() }.and_then(|list| list.0.get(index)).map_or(std::ptr::null(), std::ptr::from_ref)
 }
 
 /// # Safety
@@ -224,10 +209,7 @@ pub unsafe extern "C" fn rcqr_reading_data(reading: *const Reading, out: *mut By
 ///
 /// `reading` is NULL or a reading, `out` NULL or valid for writing.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rcqr_reading_details(
-    reading: *const Reading,
-    out: *mut Details,
-) -> Status {
+pub unsafe extern "C" fn rcqr_reading_details(reading: *const Reading, out: *mut Details) -> Status {
     Status::of(|| {
         // SAFETY: as the caller promises.
         let reading = unsafe { reading.as_ref() }.ok_or(Status::InvalidArgument)?;

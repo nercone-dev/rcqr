@@ -11,10 +11,7 @@ pub struct Bytes {
 impl From<Vec<u8>> for Bytes {
     fn from(data: Vec<u8>) -> Bytes {
         let data = Box::leak(data.into_boxed_slice());
-        Bytes {
-            data: data.as_mut_ptr(),
-            length: data.len(),
-        }
+        Bytes { data: data.as_mut_ptr(), length: data.len() }
     }
 }
 

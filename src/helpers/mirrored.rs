@@ -17,18 +17,12 @@ pub struct Mirrored<T> {
 
 impl<T: Element> Mirrored<T> {
     pub fn new(data: Vec<T>) -> Mirrored<T> {
-        Mirrored {
-            data,
-            buffer: OnceLock::new(),
-        }
+        Mirrored { data, buffer: OnceLock::new() }
     }
 
     /// The contents of a buffer, which nothing may change any more.
     pub fn from_buffer(buffer: Buffer<T>) -> Result<Mirrored<T>, Error> {
-        Ok(Mirrored {
-            data: buffer.read()?,
-            buffer: OnceLock::from(buffer),
-        })
+        Ok(Mirrored { data: buffer.read()?, buffer: OnceLock::from(buffer) })
     }
 
     /// The copy on the shared [`Processor`].

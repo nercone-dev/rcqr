@@ -24,11 +24,7 @@ struct BitmapInfo {
 #[link(name = "jnigraphics")]
 unsafe extern "C" {
     fn AndroidBitmap_getInfo(env: *mut JNIEnv, bitmap: jobject, info: *mut BitmapInfo) -> c_int;
-    fn AndroidBitmap_lockPixels(
-        env: *mut JNIEnv,
-        bitmap: jobject,
-        pixels: *mut *mut c_void,
-    ) -> c_int;
+    fn AndroidBitmap_lockPixels(env: *mut JNIEnv, bitmap: jobject, pixels: *mut *mut c_void) -> c_int;
     fn AndroidBitmap_unlockPixels(env: *mut JNIEnv, bitmap: jobject) -> c_int;
 }
 
@@ -54,24 +50,15 @@ impl<'a, 'local> LockedBitmap<'a, 'local> {
         let mut info = BitmapInfo::default();
         // SAFETY: the environment is that of this thread, the object is not null, and what
         // is no bitmap gives an error.
-        if unsafe { AndroidBitmap_getInfo(env, bitmap.as_raw(), &mut info) } != 0
-            || info.format != Self::RGBA
-        {
+        if unsafe { AndroidBitmap_getInfo(env, bitmap.as_raw(), &mut info) } != 0 || info.format != Self::RGBA {
             return Err(BridgeError::Argument);
         }
         let mut pixels = ptr::null_mut();
         // SAFETY: as above.
-        if unsafe { AndroidBitmap_lockPixels(env, bitmap.as_raw(), &mut pixels) } != 0
-            || pixels.is_null()
-        {
+        if unsafe { AndroidBitmap_lockPixels(env, bitmap.as_raw(), &mut pixels) } != 0 || pixels.is_null() {
             return Err(BridgeError::Argument);
         }
-        Ok(LockedBitmap {
-            env,
-            bitmap,
-            info,
-            pixels: pixels.cast(),
-        })
+        Ok(LockedBitmap { env, bitmap, info, pixels: pixels.cast() })
     }
 
     /// The image, whose opacity is not looked at.

@@ -35,9 +35,7 @@ impl Status {
         match self {
             Status::OK => c"Success",
             Status::InvalidArgument => c"Invalid argument",
-            Status::Capacity => {
-                c"The text does not fit in a QR code of this error correction level"
-            }
+            Status::Capacity => c"The text does not fit in a QR code of this error correction level",
             Status::Palette => c"The colors cannot be told apart",
             Status::NotFound => c"The image shows no symbol that can be read",
             Status::TooLarge => c"The image is too large",

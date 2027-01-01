@@ -7,13 +7,7 @@ use std::process::{Command, Output, Stdio};
 use rcqr::{QRSegment, RCQR1, RCQR1Options, RCQR1Palette, Raster};
 
 fn rcqr(args: &[&str], stdin: &[u8]) -> Output {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rcqr"))
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rcqr")).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     // A process that fails early may not read its input.
     let _ = child.stdin.take().unwrap().write_all(stdin);
     child.wait_with_output().unwrap()
@@ -24,10 +18,7 @@ fn text(bytes: &[u8]) -> String {
 }
 
 fn png(text: &str, mask: Option<u8>) -> Vec<u8> {
-    let options = RCQR1Options {
-        mask,
-        ..RCQR1Options::default()
-    };
+    let options = RCQR1Options { mask, ..RCQR1Options::default() };
     let symbol = RCQR1::from_text_with(text, &options).unwrap();
     symbol.to_raster(8, 4).unwrap().to_png().unwrap()
 }
@@ -50,26 +41,10 @@ fn generate_svg_and_png() {
     let output = rcqr(&["generate", "https://nercone.dev/"], b"");
     assert_eq!(output.status.code(), Some(0));
     assert_eq!(text(&output.stdout), symbol.to_svg(4));
-    assert_eq!(
-        rcqr(&["g"], b"https://nercone.dev/\n").stdout,
-        output.stdout
-    );
+    assert_eq!(rcqr(&["g"], b"https://nercone.dev/\n").stdout, output.stdout);
     let path = file("generate.PNG");
     let path = path.to_str().unwrap();
-    let args = [
-        "g",
-        "text",
-        "-o",
-        path,
-        "-m",
-        "2",
-        "-q",
-        "5",
-        "-e",
-        "H",
-        "--qr-version",
-        "3",
-    ];
+    let args = ["g", "text", "-o", path, "-m", "2", "-q", "5", "-e", "H", "--qr-version", "3"];
     assert_eq!(rcqr(&args, b"").status.code(), Some(0));
     let raster = Raster::from_png(&std::fs::read(path).unwrap()).unwrap();
     assert_eq!(raster.width(), (29 + 10) * 2);
@@ -78,19 +53,14 @@ fn generate_svg_and_png() {
 
 #[test]
 fn palettes() {
-    let options = RCQR1Options {
-        palette: RCQR1Palette::LIGHT,
-        ..RCQR1Options::default()
-    };
+    let options = RCQR1Options { palette: RCQR1Palette::LIGHT, ..RCQR1Options::default() };
     let light = RCQR1::from_text_with("a", &options).unwrap().to_svg(4);
     assert_eq!(text(&rcqr(&["g", "a", "-p", "light"], b"").stdout), light);
     let vivid = rcqr(&["g", "a", "-p", "vivid"], b"");
     assert_eq!(vivid.status.code(), Some(0));
     assert!(text(&vivid.stdout).contains("#ff4f54"));
     assert!(text(&vivid.stderr).starts_with("rcqr: warning: "));
-    let args = [
-        "g", "--colors", "#ffffff", "181818", "D23337", "4b8f5c", "4c71ae", "--", "a",
-    ];
+    let args = ["g", "--colors", "#ffffff", "181818", "D23337", "4b8f5c", "4c71ae", "--", "a"];
     assert_eq!(rcqr(&args, b"").stdout, rcqr(&["g", "a"], b"").stdout);
 }
 
@@ -102,10 +72,7 @@ fn inspect() {
     let output = rcqr(&["inspect", path, "missing.png", path], b"");
     assert_eq!(output.status.code(), Some(1));
     assert_eq!(text(&output.stdout), format!("{INSPECTED}\n\n{INSPECTED}"));
-    assert_eq!(
-        text(&output.stderr),
-        "rcqr: missing.png: cannot read the file\n"
-    );
+    assert_eq!(text(&output.stderr), "rcqr: missing.png: cannot read the file\n");
     let stdin = std::fs::read(path).unwrap();
     assert_eq!(text(&rcqr(&["i"], &stdin).stdout), INSPECTED);
 }
@@ -136,10 +103,7 @@ fn too_long_input_is_refused() {
     for input in [vec![b'1'; 7090], vec![0; 1_000_000]] {
         let output = rcqr(&["g", "-e", "L"], &input);
         assert_eq!(output.status.code(), Some(1));
-        assert_eq!(
-            text(&output.stderr),
-            "rcqr: Data does not fit in the symbol\n"
-        );
+        assert_eq!(text(&output.stderr), "rcqr: Data does not fit in the symbol\n");
     }
 }
 
@@ -189,10 +153,7 @@ fn replaced_files_keep_what_they_are() {
     }
     // Files are limited to one block of 512 or 1024 bytes, so that writing fails in the middle.
     let output = Command::new("sh")
-        .args([
-            "-c",
-            r#"trap "" XFSZ; ulimit -f 1; exec "$0" g "$1" -o "$2""#,
-        ])
+        .args(["-c", r#"trap "" XFSZ; ulimit -f 1; exec "$0" g "$1" -o "$2""#])
         .args([env!("CARGO_BIN_EXE_rcqr"), &"b".repeat(500)])
         .arg(&path)
         .output()
@@ -216,10 +177,7 @@ fn malformed_command_lines_exit_with_2() {
         &["generate", "a", "-q", "1_0"],
         &["generate", "a", "-p", "x"],
         &["generate", "a", "--colors", "fff"],
-        &[
-            "generate", "a", "-p", "dark", "--colors", "ffffff", "181818", "d23337", "4b8f5c",
-            "4c71ae",
-        ],
+        &["generate", "a", "-p", "dark", "--colors", "ffffff", "181818", "d23337", "4b8f5c", "4c71ae"],
     ] {
         assert_eq!(rcqr(args, b"").status.code(), Some(2), "{args:?}");
     }
@@ -227,17 +185,10 @@ fn malformed_command_lines_exit_with_2() {
 
 #[test]
 fn failures_exit_with_1() {
-    let blank = Raster::new(50, 50, vec![255; 7500])
-        .unwrap()
-        .to_png()
-        .unwrap();
+    let blank = Raster::new(50, 50, vec![255; 7500]).unwrap().to_png().unwrap();
     let long = "a".repeat(100);
     let cases: [(&[&str], &[u8], &str); 4] = [
-        (
-            &["g", &long, "--qr-version", "1"],
-            b"",
-            "rcqr: Data does not fit in the symbol\n",
-        ),
+        (&["g", &long, "--qr-version", "1"], b"", "rcqr: Data does not fit in the symbol\n"),
         (&["g"], b"\xff", "rcqr: standard input is not UTF-8\n"),
         (&["r"], b"no image", "rcqr: -: not a PNG image\n"),
         (&["r"], &blank, "rcqr: -: No symbol found\n"),
@@ -253,16 +204,8 @@ fn failures_exit_with_1() {
 #[test]
 fn all_symbols_in_one_file() {
     let image = RCQR1::from_text("again").unwrap().to_raster(4, 4).unwrap();
-    let pair = Raster::new(image.width(), 2 * image.height(), image.data().repeat(2))
-        .unwrap()
-        .to_png()
-        .unwrap();
+    let pair = Raster::new(image.width(), 2 * image.height(), image.data().repeat(2)).unwrap().to_png().unwrap();
     assert_eq!(rcqr(&["read"], &pair).stdout, b"again\n");
     assert_eq!(rcqr(&["read", "--all"], &pair).stdout, b"again\nagain\n");
-    assert_eq!(
-        text(&rcqr(&["inspect", "--all"], &pair).stdout)
-            .matches("Text:        again")
-            .count(),
-        2
-    );
+    assert_eq!(text(&rcqr(&["inspect", "--all"], &pair).stdout).matches("Text:        again").count(), 2);
 }

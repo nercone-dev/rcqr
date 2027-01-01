@@ -14,11 +14,7 @@ impl Symbol {
     /// # Safety
     ///
     /// `symbol` is NULL or a symbol, `out` NULL or valid for writing.
-    unsafe fn give(
-        symbol: *const Symbol,
-        out: *mut Bytes,
-        body: impl FnOnce(&RCQR) -> Result<Vec<u8>, Status>,
-    ) -> Status {
+    unsafe fn give(symbol: *const Symbol, out: *mut Bytes, body: impl FnOnce(&RCQR) -> Result<Vec<u8>, Status>) -> Status {
         Status::of(|| {
             // SAFETY: as the caller promises.
             let symbol = unsafe { symbol.as_ref() }.ok_or(Status::InvalidArgument)?;
@@ -38,13 +34,7 @@ impl Symbol {
 /// `text` is NULL or has `length` bytes, `palette` is NULL or valid for
 /// reading, and `out` NULL or valid for writing.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rcqr_symbol_new(
-    text: *const u8,
-    length: usize,
-    palette: *const Palette,
-    level: u32,
-    out: *mut *mut Symbol,
-) -> Status {
+pub unsafe extern "C" fn rcqr_symbol_new(text: *const u8, length: usize, palette: *const Palette, level: u32, out: *mut *mut Symbol) -> Status {
     Status::of(|| {
         if text.is_null() || length > isize::MAX as usize || out.is_null() {
             return Err(Status::InvalidArgument);
@@ -99,11 +89,7 @@ pub unsafe extern "C" fn rcqr_symbol_colors(symbol: *const Symbol, out: *mut Byt
 ///
 /// `symbol` is NULL or a symbol, `out` NULL or valid for writing.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rcqr_symbol_svg(
-    symbol: *const Symbol,
-    quiet_zone: usize,
-    out: *mut Bytes,
-) -> Status {
+pub unsafe extern "C" fn rcqr_symbol_svg(symbol: *const Symbol, quiet_zone: usize, out: *mut Bytes) -> Status {
     let body = |symbol: &RCQR| Ok(symbol.to_svg(quiet_zone).into_bytes());
     // SAFETY: as the caller promises.
     unsafe { Symbol::give(symbol, out, body) }
@@ -113,12 +99,7 @@ pub unsafe extern "C" fn rcqr_symbol_svg(
 ///
 /// `symbol` is NULL or a symbol, `out` NULL or valid for writing.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rcqr_symbol_png(
-    symbol: *const Symbol,
-    module_size: usize,
-    quiet_zone: usize,
-    out: *mut Bytes,
-) -> Status {
+pub unsafe extern "C" fn rcqr_symbol_png(symbol: *const Symbol, module_size: usize, quiet_zone: usize, out: *mut Bytes) -> Status {
     let body = |symbol: &RCQR| Ok(symbol.to_raster(module_size, quiet_zone)?.to_png()?);
     // SAFETY: as the caller promises.
     unsafe { Symbol::give(symbol, out, body) }

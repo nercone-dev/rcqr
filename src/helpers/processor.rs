@@ -35,11 +35,7 @@ impl Processor {
     /// The options for a device that has the kernels of this crate, with at
     /// most [`Self::MAX_THREADS`] threads if it is the processor.
     pub fn options() -> DeviceOptions {
-        DeviceOptions {
-            precompiled: vec![&KERNELS],
-            threads: Some(DeviceOptions::usual_threads().min(Self::MAX_THREADS)),
-            ..DeviceOptions::default()
-        }
+        DeviceOptions { precompiled: vec![&KERNELS], threads: Some(DeviceOptions::usual_threads().min(Self::MAX_THREADS)), ..DeviceOptions::default() }
     }
 
     /// Opens the first device of a backend.
@@ -89,10 +85,7 @@ impl Processor {
     }
 
     /// The same for numbers with a fraction, as those the device computes with.
-    pub fn upload_reals<T: Float>(
-        &self,
-        data: impl IntoIterator<Item = f64>,
-    ) -> Result<Buffer<T>, Error> {
+    pub fn upload_reals<T: Float>(&self, data: impl IntoIterator<Item = f64>) -> Result<Buffer<T>, Error> {
         let data: Vec<T> = data.into_iter().map(T::from_f64).collect();
         self.upload(&data)
     }

@@ -65,10 +65,7 @@ impl PixelFormat {
 
     /// Whether the last sample is the opacity.
     pub fn has_alpha(self) -> bool {
-        matches!(
-            self,
-            PixelFormat::GrayAlpha | PixelFormat::RGBA | PixelFormat::BGRA
-        )
+        matches!(self, PixelFormat::GrayAlpha | PixelFormat::RGBA | PixelFormat::BGRA)
     }
 }
 
@@ -96,19 +93,10 @@ impl Raster {
 
     /// The image in pixels of any format, whose rows begin `stride` bytes
     /// apart. Pixels that are not opaque are blended with white.
-    pub fn from_pixels(
-        width: usize,
-        height: usize,
-        stride: usize,
-        format: PixelFormat,
-        data: &[u8],
-    ) -> Result<Raster, Error> {
+    pub fn from_pixels(width: usize, height: usize, stride: usize, format: PixelFormat, data: &[u8]) -> Result<Raster, Error> {
         let row = width.checked_mul(format.samples());
         // The last row may end with its last pixel.
-        let size = height
-            .checked_sub(1)
-            .and_then(|rows| rows.checked_mul(stride))
-            .and_then(|rows| rows.checked_add(row?));
+        let size = height.checked_sub(1).and_then(|rows| rows.checked_mul(stride)).and_then(|rows| rows.checked_add(row?));
         let (Some(row @ 1..), Some(size)) = (row, size) else {
             return Err(Error::ImageData);
         };
@@ -127,35 +115,17 @@ impl Raster {
     }
 
     /// The image in pixels of any format without bytes between rows.
-    fn from_packed(
-        width: usize,
-        height: usize,
-        format: PixelFormat,
-        source: Vec<u8>,
-    ) -> Result<Raster, Error> {
-        let size = width
-            .checked_mul(height)
-            .and_then(|n| n.checked_mul(format.samples()));
+    fn from_packed(width: usize, height: usize, format: PixelFormat, source: Vec<u8>) -> Result<Raster, Error> {
+        let size = width.checked_mul(height).and_then(|n| n.checked_mul(format.samples()));
         if width < 1 || height < 1 || size != Some(source.len()) {
             return Err(Error::ImageData);
         }
-        Ok(Raster {
-            width,
-            height,
-            format,
-            source,
-            data: OnceLock::new(),
-        })
+        Ok(Raster { width, height, format, source, data: OnceLock::new() })
     }
 
     /// An image of the cells of a table, `side` pixels wide each, with a
     /// margin of `margin` pixels around them.
-    pub fn from_grid(
-        colors: &Grid<RGB>,
-        side: usize,
-        margin: usize,
-        background: RGB,
-    ) -> Result<Raster, Error> {
+    pub fn from_grid(colors: &Grid<RGB>, side: usize, margin: usize, background: RGB) -> Result<Raster, Error> {
         if side < 1 {
             return Err(Error::ModuleSize);
         }
@@ -163,10 +133,7 @@ impl Raster {
             .checked_mul(2)
             .zip(colors.size().checked_mul(side))
             .and_then(|(margins, cells)| margins.checked_add(cells))
-            .filter(|n| {
-                n.checked_mul(*n)
-                    .is_some_and(|pixels| pixels <= Self::MAX_PIXELS)
-            })
+            .filter(|n| n.checked_mul(*n).is_some_and(|pixels| pixels <= Self::MAX_PIXELS))
             .ok_or(Error::ImageTooLarge)?;
         if width < 1 {
             return Err(Error::ImageData);
@@ -308,9 +275,7 @@ impl Raster {
         if !png.starts_with(&Self::PNG_SIGNATURE) {
             return Err(Error::NotPNG);
         }
-        let limits = png::Limits {
-            bytes: max_pixels.saturating_mul(8),
-        };
+        let limits = png::Limits { bytes: max_pixels.saturating_mul(8) };
         let mut options = png::DecodeOptions::default();
         // Damage is reported wherever the format lets it be noticed.
         options.set_ignore_checksums(false);
@@ -339,9 +304,7 @@ impl Raster {
         }
         let size = reader.output_buffer_size().ok_or(Error::ImageTooLarge)?;
         let mut samples = vec![0; size];
-        let info = reader
-            .next_frame(&mut samples)
-            .map_err(|_| Error::InvalidPNG)?;
+        let info = reader.next_frame(&mut samples).map_err(|_| Error::InvalidPNG)?;
         // The end of the image is read too, so that damage there is noticed.
         reader.finish().map_err(|_| Error::InvalidPNG)?;
         samples.truncate(info.buffer_size());

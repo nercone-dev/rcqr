@@ -13,11 +13,7 @@ pub struct Palette {
 
 impl From<RCQRPalette> for Palette {
     fn from(palette: RCQRPalette) -> Palette {
-        Palette {
-            front: palette.front(),
-            background: palette.background(),
-            layers: palette.layers(),
-        }
+        Palette { front: palette.front(), background: palette.background(), layers: palette.layers() }
     }
 }
 
@@ -25,11 +21,7 @@ impl TryFrom<Palette> for RCQRPalette {
     type Error = Status;
 
     fn try_from(palette: Palette) -> Result<RCQRPalette, Status> {
-        Ok(RCQRPalette::new(
-            palette.front,
-            palette.background,
-            palette.layers,
-        )?)
+        Ok(RCQRPalette::new(palette.front, palette.background, palette.layers)?)
     }
 }
 
@@ -58,10 +50,7 @@ pub unsafe extern "C" fn rcqr_palette_preset(preset: u32, out: *mut Palette) -> 
 ///
 /// `palette` is NULL or valid for reading, `compatible` NULL or valid for writing.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rcqr_palette_check(
-    palette: *const Palette,
-    compatible: *mut bool,
-) -> Status {
+pub unsafe extern "C" fn rcqr_palette_check(palette: *const Palette, compatible: *mut bool) -> Status {
     Status::of(|| {
         // SAFETY: as the caller promises.
         let palette = unsafe { palette.as_ref() }.ok_or(Status::InvalidArgument)?;

@@ -14,9 +14,7 @@ fn main() -> Result<()> {
     for profile in precompiler.processors()? {
         precompiler.record(profile, Kernels::rehearse)?;
     }
-    if std::env::var_os("CARGO_FEATURE_METAL").is_some()
-        && std::env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple")
-    {
+    if std::env::var_os("CARGO_FEATURE_METAL").is_some() && std::env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple") {
         // Whether the GPU has matrix units makes a kernel another one, though none here uses them.
         for matrix_units in [false, true] {
             precompiler.record(Profile::metal(matrix_units), Kernels::rehearse)?;

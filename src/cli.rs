@@ -11,11 +11,7 @@ use rcqr::{Error, QRErrorCorrection, RCQR1, RCQR1Options, RCQR1Palette, RCQR1Rea
 
 /// Generate and read RCQRs (QR codes with colored layers).
 #[derive(Parser)]
-#[command(
-    name = "rcqr",
-    subcommand_required = true,
-    arg_required_else_help = true
-)]
+#[command(name = "rcqr", subcommand_required = true, arg_required_else_help = true)]
 pub struct Arguments {
     #[command(subcommand)]
     pub command: Command,
@@ -121,28 +117,15 @@ pub trait CLIVersion: Sync {
     /// options that `args` gives, if any.
     fn given_option(&self, args: &GenerateArguments) -> Option<&'static str>;
     /// The image of a symbol for `text`, and a warning about it if there is one.
-    fn generate(
-        &self,
-        args: &GenerateArguments,
-        text: &str,
-    ) -> Result<(Vec<u8>, Option<&'static str>), Error>;
+    fn generate(&self, args: &GenerateArguments, text: &str) -> Result<(Vec<u8>, Option<&'static str>), Error>;
     /// One result per symbol, including text errors.
-    fn contents(
-        &self,
-        raster: &Raster,
-        all: bool,
-        inspect: bool,
-    ) -> Result<Vec<Result<String, Error>>, Error>;
+    fn contents(&self, raster: &Raster, all: bool, inspect: bool) -> Result<Vec<Result<String, Error>>, Error>;
 }
 
 pub struct CLIVersion1;
 
 impl CLIVersion1 {
-    const PALETTES: [(&'static str, RCQR1Palette); 3] = [
-        ("dark", RCQR1Palette::DARK),
-        ("light", RCQR1Palette::LIGHT),
-        ("vivid", RCQR1Palette::VIVID),
-    ];
+    const PALETTES: [(&'static str, RCQR1Palette); 3] = [("dark", RCQR1Palette::DARK), ("light", RCQR1Palette::LIGHT), ("vivid", RCQR1Palette::VIVID)];
 
     fn palette(args: &V1GenerateArguments) -> Result<RCQR1Palette, Error> {
         if let Some(colors) = &args.colors {
@@ -152,10 +135,7 @@ impl CLIVersion1 {
             };
             return RCQR1Palette::new(front, background, [red, green, blue]);
         }
-        Ok(Self::PALETTES
-            .into_iter()
-            .find(|(name, _)| Some(*name) == args.palette.as_deref())
-            .map_or(RCQR1Palette::DARK, |(_, palette)| palette))
+        Ok(Self::PALETTES.into_iter().find(|(name, _)| Some(*name) == args.palette.as_deref()).map_or(RCQR1Palette::DARK, |(_, palette)| palette))
     }
 }
 
@@ -174,61 +154,30 @@ impl CLIVersion for CLIVersion1 {
         }
     }
 
-    fn generate(
-        &self,
-        args: &GenerateArguments,
-        text: &str,
-    ) -> Result<(Vec<u8>, Option<&'static str>), Error> {
+    fn generate(&self, args: &GenerateArguments, text: &str) -> Result<(Vec<u8>, Option<&'static str>), Error> {
         let palette = Self::palette(&args.v1)?;
         let options = RCQR1Options {
             palette,
             // clap accepts only the names of the levels.
-            error_correction: CLI::LEVELS
-                .into_iter()
-                .find(|level| level.name() == args.error_correction)
-                .unwrap_or(QRErrorCorrection::M),
+            error_correction: CLI::LEVELS.into_iter().find(|level| level.name() == args.error_correction).unwrap_or(QRErrorCorrection::M),
             version: args.qr_version,
             mask: None,
         };
         let symbol = RCQR1::from_text_with(text, &options)?;
         let image = match args.format() {
-            Format::Png => symbol
-                .to_raster(
-                    args.module_size.unwrap_or(RCQR1::DEFAULT_MODULE_SIZE),
-                    args.quiet_zone,
-                )?
-                .to_png()?,
+            Format::Png => symbol.to_raster(args.module_size.unwrap_or(RCQR1::DEFAULT_MODULE_SIZE), args.quiet_zone)?.to_png()?,
             Format::Svg => symbol.to_svg(args.quiet_zone).into_bytes(),
         };
-        let warning = (!palette.compatible())
-            .then_some("the contrast of these colors is too low for some QR code readers");
+        let warning = (!palette.compatible()).then_some("the contrast of these colors is too low for some QR code readers");
         Ok((image, warning))
     }
 
-    fn contents(
-        &self,
-        raster: &Raster,
-        all: bool,
-        inspect: bool,
-    ) -> Result<Vec<Result<String, Error>>, Error> {
-        let readings = if all {
-            RCQR1::read_all(raster)?
-        } else {
-            vec![RCQR1::read(raster)?]
-        };
+    fn contents(&self, raster: &Raster, all: bool, inspect: bool) -> Result<Vec<Result<String, Error>>, Error> {
+        let readings = if all { RCQR1::read_all(raster)? } else { vec![RCQR1::read(raster)?] };
         if readings.is_empty() {
             return Err(Error::NotFound);
         }
-        Ok(readings
-            .iter()
-            .map(|reading| {
-                if inspect {
-                    Ok(CLI::description(self.version(), Self::describe(reading)))
-                } else {
-                    reading.text()
-                }
-            })
-            .collect())
+        Ok(readings.iter().map(|reading| if inspect { Ok(CLI::description(self.version(), Self::describe(reading))) } else { reading.text() }).collect())
     }
 }
 
@@ -244,20 +193,13 @@ impl CLIVersion1 {
                 format!("{e} ({data})")
             }
         };
-        let layers = if reading.layered() {
-            "read"
-        } else {
-            "not read"
-        };
+        let layers = if reading.layered() { "read" } else { "not read" };
         vec![
             ("Layers", layers.to_owned()),
             ("QR version", format!("{} ({size}x{size})", code.version())),
             ("Correction", code.error_correction().name().to_owned()),
             ("Mask", code.mask().to_string()),
-            (
-                "Restored",
-                format!("{} of {} modules", reading.restored(), size * size),
-            ),
+            ("Restored", format!("{} of {} modules", reading.restored(), size * size)),
             ("Text", text),
         ]
     }
@@ -285,27 +227,16 @@ impl CLI {
     pub fn version(number: Option<u32>) -> Option<&'static dyn CLIVersion> {
         match number {
             None => Some(Self::latest()),
-            Some(number) => Self::VERSIONS
-                .iter()
-                .copied()
-                .find(|v| v.version() == number),
+            Some(number) => Self::VERSIONS.iter().copied().find(|v| v.version() == number),
         }
     }
 
     pub fn parse_spec(text: &str) -> Result<u32, String> {
-        let available: Vec<String> = Self::VERSIONS
-            .iter()
-            .map(|v| v.version().to_string())
-            .collect();
+        let available: Vec<String> = Self::VERSIONS.iter().map(|v| v.version().to_string()).collect();
         text.parse::<u32>()
             .ok()
             .filter(|&number| Self::version(Some(number)).is_some())
-            .ok_or_else(|| {
-                format!(
-                    "invalid choice: {text:?} (choose from {})",
-                    available.join(", ")
-                )
-            })
+            .ok_or_else(|| format!("invalid choice: {text:?} (choose from {})", available.join(", ")))
     }
 
     pub fn parse_color(text: &str) -> Result<RGB, String> {
@@ -325,8 +256,7 @@ impl CLI {
         for c in text.chars() {
             if c.is_control() {
                 out.push_str(&format!("\\x{:02x}", u32::from(c)));
-            } else if matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            {
+            } else if matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}') {
                 // Marks that change the direction of text, and separators of lines and paragraphs.
                 out.push_str(&format!("\\u{:04x}", u32::from(c)));
             } else {
@@ -367,13 +297,7 @@ impl CLI {
         let (temporary, mut file) = match Self::temporary_file(folder, old.is_some()) {
             Ok(result) => result,
             // /dev/fd, where /dev/stdout can lead, has files but takes none.
-            Err(e)
-                if old.is_some()
-                    && matches!(
-                        e.kind(),
-                        IOErrorKind::PermissionDenied | IOErrorKind::NotFound
-                    ) =>
-            {
+            Err(e) if old.is_some() && matches!(e.kind(), IOErrorKind::PermissionDenied | IOErrorKind::NotFound) => {
                 return fs::write(path, data);
             }
             Err(e) => return Err(e),
@@ -386,9 +310,7 @@ impl CLI {
             fs::remove_file(&temporary)?;
             return fs::write(path, data);
         }
-        let written = Ok(())
-            .and_then(|()| file.write_all(data))
-            .and_then(|()| file.sync_all());
+        let written = Ok(()).and_then(|()| file.write_all(data)).and_then(|()| file.sync_all());
         // Some systems do not rename a file that is open.
         drop(file);
         let result = written.and_then(|()| fs::rename(&temporary, &target));
@@ -465,13 +387,7 @@ impl CLI {
             .map(|option| format!("{option} is not available in RCQR v{}", version.version()))
     }
 
-    pub fn generate(
-        version: &dyn CLIVersion,
-        args: &GenerateArguments,
-        stdin: &mut impl Read,
-        out: &mut impl Write,
-        err: &mut impl Write,
-    ) -> io::Result<u8> {
+    pub fn generate(version: &dyn CLIVersion, args: &GenerateArguments, stdin: &mut impl Read, out: &mut impl Write, err: &mut impl Write) -> io::Result<u8> {
         let input;
         let text = if args.text == "-" {
             let mut data = Vec::new();
@@ -530,11 +446,7 @@ impl CLI {
         each: impl Fn(&Raster) -> Result<Vec<Result<String, Error>>, Error>,
     ) -> io::Result<u8> {
         let standard_input = [PathBuf::from("-")];
-        let files = if files.is_empty() {
-            &standard_input
-        } else {
-            files
-        };
+        let files = if files.is_empty() { &standard_input } else { files };
         let mut status = 0;
         for (i, path) in files.iter().enumerate() {
             if separate && i > 0 {
@@ -543,9 +455,7 @@ impl CLI {
             let raster = if path.as_os_str() == "-" {
                 Self::read_raster(stdin)
             } else {
-                File::open(path)
-                    .map_err(|_| "cannot read the file".to_owned())
-                    .and_then(|mut file| Self::read_raster(&mut file))
+                File::open(path).map_err(|_| "cannot read the file".to_owned()).and_then(|mut file| Self::read_raster(&mut file))
             };
             let result = raster.and_then(|raster| each(&raster).map_err(|e| e.to_string()));
             match result {
@@ -590,10 +500,7 @@ impl CLI {
     fn usage_error(subcommand: &str, message: String, err: &mut impl Write) -> u8 {
         let mut command = Arguments::command();
         let text = match command.find_subcommand_mut(subcommand) {
-            Some(command) => command
-                .error(ErrorKind::ArgumentConflict, message)
-                .render()
-                .to_string(),
+            Some(command) => command.error(ErrorKind::ArgumentConflict, message).render().to_string(),
             None => format!("error: {message}\n"),
         };
         let _ = write!(err, "{text}");
@@ -602,23 +509,14 @@ impl CLI {
 
     /// Runs the command line with `args` (without the program name) and returns the exit status:
     /// 0 on success, 1 if any operation failed, 2 for a malformed command line.
-    pub fn run(
-        args: impl IntoIterator<Item = OsString>,
-        stdin: &mut impl Read,
-        out: &mut impl Write,
-        err: &mut impl Write,
-    ) -> u8 {
+    pub fn run(args: impl IntoIterator<Item = OsString>, stdin: &mut impl Read, out: &mut impl Write, err: &mut impl Write) -> u8 {
         let program = OsString::from("rcqr");
         let parsed = match Arguments::try_parse_from(std::iter::once(program).chain(args)) {
             Ok(parsed) => parsed,
             Err(e) => {
                 let status = u8::try_from(e.exit_code()).unwrap_or(2);
                 let text = e.render().to_string();
-                let _ = if status == 0 {
-                    write!(out, "{text}")
-                } else {
-                    write!(err, "{text}")
-                };
+                let _ = if status == 0 { write!(out, "{text}") } else { write!(err, "{text}") };
                 return status;
             }
         };
@@ -634,25 +532,19 @@ impl CLI {
             }
             Command::Read(args) => {
                 let version = version(args.spec);
-                Self::each_raster(&args.files, stdin, out, err, false, |r| {
-                    version.contents(r, args.all, false)
-                })
+                Self::each_raster(&args.files, stdin, out, err, false, |r| version.contents(r, args.all, false))
             }
             Command::Inspect(args) => {
                 let version = version(args.spec);
-                Self::each_raster(&args.files, stdin, out, err, true, |r| {
-                    version.contents(r, args.all, true)
-                })
+                Self::each_raster(&args.files, stdin, out, err, true, |r| version.contents(r, args.all, true))
             }
         };
-        result
-            .and_then(|status| out.flush().map(|()| status))
-            .unwrap_or_else(|e| {
-                // The reader of a closed pipe does not want more, but any other failure is news.
-                if e.kind() != IOErrorKind::BrokenPipe {
-                    let _ = writeln!(err, "rcqr: cannot write the output");
-                }
-                1
-            })
+        result.and_then(|status| out.flush().map(|()| status)).unwrap_or_else(|e| {
+            // The reader of a closed pipe does not want more, but any other failure is news.
+            if e.kind() != IOErrorKind::BrokenPipe {
+                let _ = writeln!(err, "rcqr: cannot write the output");
+            }
+            1
+        })
     }
 }

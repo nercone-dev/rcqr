@@ -11,12 +11,7 @@ pub struct Input;
 
 impl Input {
     /// An image of RGBA pixels, whose opacity is not looked at.
-    pub fn raster(
-        width: usize,
-        height: usize,
-        stride: usize,
-        data: &[u8],
-    ) -> Result<Raster, BridgeError> {
+    pub fn raster(width: usize, height: usize, stride: usize, data: &[u8]) -> Result<Raster, BridgeError> {
         // Before anything is copied.
         let pixels = width.checked_mul(height);
         if pixels.is_none_or(|pixels| pixels > Raster::MAX_PIXELS) {
@@ -35,22 +30,11 @@ impl Input {
     }
 
     /// The symbol for a text in UTF-8; `None` if the text does not fit in one.
-    pub fn symbol(
-        env: &mut Env,
-        text: &JByteArray,
-        palette: &JByteArray,
-        level: jint,
-    ) -> Result<Option<RCQR>, BridgeError> {
+    pub fn symbol(env: &mut Env, text: &JByteArray, palette: &JByteArray, level: jint) -> Result<Option<RCQR>, BridgeError> {
         let text = env.convert_byte_array(text)?;
         let text = str::from_utf8(&text).map_err(|_| BridgeError::Argument)?;
-        let level = usize::try_from(level)
-            .ok()
-            .and_then(|level| QRErrorCorrection::ALL.get(level));
-        let options = RCQR1Options {
-            palette: Self::palette(env, palette)?,
-            error_correction: *level.ok_or(BridgeError::Argument)?,
-            ..RCQR1Options::default()
-        };
+        let level = usize::try_from(level).ok().and_then(|level| QRErrorCorrection::ALL.get(level));
+        let options = RCQR1Options { palette: Self::palette(env, palette)?, error_correction: *level.ok_or(BridgeError::Argument)?, ..RCQR1Options::default() };
         match RCQR::from_text_with(text, &options) {
             Ok(symbol) => Ok(Some(symbol)),
             // Too long for any version, or even for the number of its characters.

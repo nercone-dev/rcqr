@@ -10,17 +10,10 @@ pub struct Output;
 
 impl Output {
     /// An array of dev.nercone.rcqr.core.Reading in image order.
-    pub fn readings<'local>(
-        env: &mut Env<'local>,
-        raster: &Raster,
-    ) -> Result<JObject<'local>, BridgeError> {
+    pub fn readings<'local>(env: &mut Env<'local>, raster: &Raster) -> Result<JObject<'local>, BridgeError> {
         let readings = RCQR::read_all(raster)?;
         let count = jint::try_from(readings.len()).map_err(|_| BridgeError::Argument)?;
-        let array = env.new_object_array(
-            count,
-            jni_str!("dev/nercone/rcqr/core/Reading"),
-            JObject::null(),
-        )?;
+        let array = env.new_object_array(count, jni_str!("dev/nercone/rcqr/core/Reading"), JObject::null())?;
         for (i, reading) in readings.iter().enumerate() {
             let value = Self::reading(env, reading)?;
             array.set_element(env, i, &value)?;
@@ -28,10 +21,7 @@ impl Output {
         Ok(array.into())
     }
 
-    fn reading<'local>(
-        env: &mut Env<'local>,
-        reading: &RCQR1Reading,
-    ) -> Result<JObject<'local>, BridgeError> {
+    fn reading<'local>(env: &mut Env<'local>, reading: &RCQR1Reading) -> Result<JObject<'local>, BridgeError> {
         let code = reading.code();
         let text = match reading.text() {
             Ok(text) => JObject::from(JString::from_str(env, text)?),
@@ -57,10 +47,6 @@ impl Output {
             JValue::Int(number(reading.restored())?),
             JValue::Object(&places),
         ];
-        Ok(env.new_object(
-            jni_str!("dev/nercone/rcqr/core/Reading"),
-            jni_sig!("(Ljava/lang/String;[BZIII[D)V"),
-            &arguments,
-        )?)
+        Ok(env.new_object(jni_str!("dev/nercone/rcqr/core/Reading"), jni_sig!("(Ljava/lang/String;[BZIII[D)V"), &arguments)?)
     }
 }

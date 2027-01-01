@@ -76,11 +76,7 @@ impl QRCodeKernels {
                 }
             }
             seen = (seen << 1 | value) & 0x7FF;
-            score += if i >= 6 && (seen == 0b10111010000 || seen == 0b00001011101) {
-                40
-            } else {
-                0
-            };
+            score += if i >= 6 && (seen == 0b10111010000 || seen == 0b00001011101) { 40 } else { 0 };
         }
         score += if run >= 5 { run - 2 } else { 0 };
         out[id.y * size * 2 + id.x] = score;
@@ -99,11 +95,7 @@ impl QRCodeKernels {
             let value = modules[start + i] as u32;
             dark += value;
             // How many of the two in this column are dark; 1 also stands for none above.
-            let pair = if id.x > 0 {
-                value + modules[start + i - size] as u32
-            } else {
-                1
-            };
+            let pair = if id.x > 0 { value + modules[start + i - size] as u32 } else { 1 };
             score += if pair != 1 && pair == left { 3 } else { 0 };
             left = if pair == 1 { 3 } else { pair };
         }
@@ -113,15 +105,7 @@ impl QRCodeKernels {
     /// The codewords in the modules at `places`, eight for each, with the
     /// highest bit first, and the least confidence of the modules of each.
     #[kernel]
-    pub fn codewords(
-        modules: &[u8],
-        confidence: &[u8],
-        size: u32,
-        mask: u32,
-        places: &[u32],
-        out: &mut [u8],
-        certainty: &mut [u8],
-    ) {
+    pub fn codewords(modules: &[u8], confidence: &[u8], size: u32, mask: u32, places: &[u32], out: &mut [u8], certainty: &mut [u8]) {
         let i = Global::id().x;
         let mut value = 0u32;
         let mut least = 255u32;
@@ -144,10 +128,7 @@ impl QRCodeKernels {
         device.run(Self::draw(&bytes, 1, 0, &words, &out), [1, 1, 1])?;
         device.run(Self::line_penalties(&bytes, 1, &scores), [2, 1])?;
         device.run(Self::area_penalties(&bytes, 1, &areas), [1, 1])?;
-        device.run(
-            Self::codewords(&bytes, &bytes, 1, 0, &words, &out, &certainty),
-            1,
-        )?;
+        device.run(Self::codewords(&bytes, &bytes, 1, 0, &words, &out, &certainty), 1)?;
         Ok(())
     }
 }
