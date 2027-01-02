@@ -22,8 +22,8 @@ android {
         applicationId = "dev.nercone.rcqr"
         minSdk = minimumSDK
         targetSdk = 37
-        versionCode = 500
-        versionName = "0.5.0"
+        versionCode = 600
+        versionName = "0.6.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Libraries bring code for others, too, on which this application would lack its own.
         ndk { abiFilters += abiNames }
