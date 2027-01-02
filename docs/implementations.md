@@ -78,6 +78,7 @@ Text:        https://nercone.dev/
 | Colors of the modules | `colors()` | `colors()` |
 | Read an image | `RCQR1.read(raster)` | `RCQR1::read(&raster)` |
 | Read all codes in an image | `RCQR1.read_all(raster)` | `RCQR1::read_all(&raster)` |
+| … looking less thoroughly | `read_in(raster, views)`, `read_all_in(raster, views)` | `read_in(&raster, &views)`, `read_all_in(&raster, &views)` |
 | Follow symbols through images | `RCQRTracker(RCQR1)`, `update(raster)` | `RCQRTracker::<RCQR1>::default()`, `update(&raster)` |
 | Read module colors | `RCQR1.read_colors(colors)` | `RCQR1::read_colors(&colors)` |
 | What was read | `text`, `code`, `layered`, `restored`, `location` | `text()`, `code()`, `layered()`, `restored()`, `location()` |
@@ -105,15 +106,26 @@ The QR code implementation (`QRCode`, `QRSegment`, `QRLocator` in `helpers`) and
 
 `location.corners()` gives the four corners in pixels. On a bent surface these describe the outline. The local sampling positions used to decode the interior can differ from the projective map through those corners.
 
+### Codes that are hard to see
+
+Both first read what they find in the pixels as they are. Then they look at the image in other ways, for codes that are small, blurred, dark or unevenly lit: softened against noise, and sharpened and enlarged, each at several sizes. These are the views in `QRView.ALL` (`QRView::ALL`). `read` does so only if it has found nothing yet, and `read_all` always, as there may be more codes.
+
+That takes several times as long as the pixels alone. Pass fewer views to save time, or none if all codes are large and sharp, as in images that a program has made:
+
+```python
+RCQR.read_all_in(raster, [])
+```
+
 ### Following symbols
 
-`RCQRTracker` is for images that come one after another, as from a camera. `update` gives the symbols in the next image, each with an `id` that stays the same for the same symbol. The whole image is only searched from time to time, and each known symbol is read where it is expected, which takes a fraction of the time of `read_all`.
+`RCQRTracker` is for images that come one after another, as from a camera. `update` gives the symbols in the next image, each with an `id` that stays the same for the same symbol. The whole image is only searched from time to time, and each known symbol is read where it is expected, which takes a fraction of the time of `read_all`. Each of these searches uses another view, so a code that is hard to see can take six of them to be found.
 
 | Option | Default | |
 |---|---:|---|
 | `interval` | 5 | While symbols are in sight, the whole image is searched for others once in so many images |
 | `patience` | 30 | A symbol that was missing in more images than this is forgotten, and a new one if it comes back |
 | `margin` | 0.3 | How far around the expected place a symbol is looked for, in lengths of its side |
+| `burst` | 8 | While no symbol is in sight, so many images are added up, in which symbols are found that are too dark in each of them. 0 and 1 stand for none |
 
 In Python these are arguments of `RCQRTracker`, and in Rust fields of `RCQRTrackerOptions` for `RCQRTracker::new`. `forget()` starts anew. The C interface has `rcqr_tracker_new`, `rcqr_tracker_update` and `rcqr_readings_id`.
 
@@ -153,11 +165,12 @@ opt-level = 2
 
 - `read` returns one symbol in detection order. Use `read_all` for the whole image. The search limits how many finder patterns it combines per pass, so crowded images or many false patterns may hide some symbols.
 - Two of the three finder patterns have to be visible. The third may be covered, even entirely, but the timing patterns beside it may not.
-- Modules should be at least 2 pixels large. In measurements with images shrunk by averaging, all symbols with 1.5 pixels per module or more were read, three quarters of those with 1.2, and hardly any with 1.1. The smaller the modules, the less certain it is that the layers can be read; the front alone is then read.
+- Modules should be at least 2 pixels large in pictures of a camera, and 1.5 in images that were shrunk by averaging. In measurements, all symbols of that size were read, except for 10% of those with the palette Light in pictures. With 1.7 and 1.2 pixels it was most of them, except with Light, and hardly any with less. The smaller the modules, the less certain it is that the layers can be read; the front alone is then read.
+- Blur may reach over half a module (as a standard deviation), and noise may be half as strong as the difference between dark and light if modules are large. Dark codes on a bright background with layers (Light) need more light and sharper pictures than the others.
 - The reader handles rotation, mirroring and perspective. For curved packaging or folds it can also follow local changes in row and column spacing. This recovery needs all three finder patterns, and the lower right alignment pattern for QR versions above 1. A fold can still hide too much of the code, or compress modules below the resolution of the image.
 - The colors are measured once for the whole symbol. If the color of the light changes strongly across it, the layers may not be usable, and the front alone is read.
 - `Raster.from_png` refuses images of more than 2^26 pixels before decompressing them. The limit can be changed (`max_pixels`, `from_png_within`).
-- The time grows with the number of pixels, and with the number of patterns that look like a symbol but cannot be read. Python takes up to about a second per megapixel for an ordinary image, but about ten seconds for a large, badly damaged symbol, and up to a minute for the worst images made to be slow that were found, files of a few KB. Decompressing a large PNG image can take it even longer: one of half a megabyte with 64 megapixels of 16 bits kept it busy for more than three minutes. Rust takes well below a second for most of these, and up to about three seconds for 64 megapixels of noise. Scale large images down first; 4 pixels per module are enough. Applications that read untrusted images should lower the limit on pixels and set a time limit.
+- The time grows with the number of pixels, and with the number of patterns that look like a symbol but cannot be read. Python takes 3 to 10 seconds per megapixel for most images, and up to a minute for the worst images made to be slow that were found, files of a few KB. With `read_all_in(raster, [])`, which leaves out what is hard to see, it is a fraction of a second to 3 seconds per megapixel. It needs about 50 bytes of memory per pixel. Decompressing a large PNG image can take it even longer: one of half a megabyte with 64 megapixels of 16 bits kept it busy for more than three minutes. Rust takes less than a tenth of a second for an image of a camera, about half a second for 12 megapixels, and up to about three seconds for 64 megapixels. It needs up to 28 bytes of memory per pixel. Scale large images down first; 4 pixels per module are enough. Applications that read untrusted images should lower the limit on pixels and set a time limit.
 
 ## C
 
@@ -177,7 +190,7 @@ On Apple's systems, the last three can be left out.
 - Rust 1.98 or later is needed.
 - These return a `Result` now: `colors`, `Raster::to_luma`, `QRCode::penalty`, `QRLocator::{new, from_luma, locate}` and the items of its iterators, `RCQR1References::with_noise` and `RCQR1::reconcile`.
 - `Error` has new variants, and further ones can come (`#[non_exhaustive]`).
-- `RCQRBase::colors` and the new `RCQRReading::location` have to be implemented accordingly.
+- `RCQRBase::colors` and the new `RCQRReading::location` have to be implemented accordingly. `RCQRBase::{read_in, read_all_in}` can be, and otherwise read as `read` and `read_all` do.
 - `QRCode::correct` became `correct_all`, for all blocks at once.
 - `QRCode::mask_bit`, `QRLocator::{dark, module_of}`, `ReedSolomon::{divide, evaluate, syndromes, berlekamp_massey}` and `RCQR1References::costs` are gone: kernels or private functions do their work.
 

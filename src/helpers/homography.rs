@@ -65,6 +65,12 @@ impl Homography {
         Homography { matrix: [a + x * g, b + x * h, c + x * i, d + y * g, e + y * h, f + y * i, g, h, i] }
     }
 
+    /// The map that takes each point this many times as far from the origin as this one.
+    pub fn scaled(&self, factor: f64) -> Homography {
+        let [a, b, c, d, e, f, g, h, i] = self.matrix;
+        Homography { matrix: [a * factor, b * factor, c * factor, d * factor, e * factor, f * factor, g, h, i] }
+    }
+
     /// Maps a point; fails for one that maps to infinity.
     pub fn apply(&self, x: f64, y: f64) -> Result<Point, Error> {
         let m = &self.matrix;

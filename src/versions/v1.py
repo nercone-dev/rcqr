@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import math
 from operator import index
 from typing import Any, ClassVar, Dict, List, Optional, Sequence, Set, Tuple
 
-from ..helpers import QRCode, QRErrorCorrection, QRLocation, QRLocator, QRSegment, Raster
+from ..helpers import Light, QRCode, QRErrorCorrection, QRLocation, QRLocator, QRPatch, QRSegment, QRView, Raster
+from ..helpers.qrpatch import LinearRGB
 from ..helpers.raster import RGB
 from .base import RCQRBase, RCQRReading
 
@@ -172,6 +174,74 @@ class RCQR1References:
         """The squared distance of a color to each composite and, last, to the front, at most limit."""
         scaled = [value * RCQR1Palette.SCALE for value in color]
         return [min(self.limit, self.distance(scaled, reference)) for reference in (*self.composites, self.front)]
+
+class RCQR1Shades:
+    """The colors of a symbol in an image in which noise and blur hide them,
+    in proportion to light, and in which directions how much noise there is."""
+
+    # The unit of whitened, of which the noise has so many, and the largest number there.
+    UNIT: ClassVar[float] = 256.0
+    MOST: ClassVar[float] = 8191.0
+    # The squared distance, in units of the noise, at which a color counts as entirely different.
+    LIMIT: ClassVar[float] = 25.0
+    # The least noise, so that none at all is no exception.
+    LEAST_NOISE: ClassVar[float] = 1e-5
+    # Modules with the same color from which on that color is measured.
+    MIN_MODULES: ClassVar[float] = 8.0
+    # Farther from its color than this, in any channel, a module is damaged.
+    DAMAGED: ClassVar[float] = 1.0
+    __slots__ = ("colors", "whitening")
+
+    def __init__(self, references: RCQR1References) -> None:
+        # The composites by bit set, then the front.
+        self.colors: List[LinearRGB] = []
+        for color in (*references.composites, references.front):
+            red, green, blue = [Light.of_srgb(value / RCQR1Palette.SCALE) / QRPatch.BRIGHT for value in color]
+            self.colors.append((red, green, blue))
+        # Takes differences of colors to those with the same noise in each direction.
+        self.whitening: List[List[float]] = [[0.0] * 3 for _ in range(3)]
+
+    def measure(self, colors: Sequence[LinearRGB], looks: Sequence[Tuple[int, float]]) -> None:
+        """Measures both in the colors of the modules, by which color each of
+        them most likely has, and how certain that is."""
+        sums = [[0.0] * 4 for _ in self.colors]
+        for color, (look, certainty) in zip(colors, looks):
+            sums[look] = [total + certainty * value for total, value in zip(sums[look], (*color, 1.0))]
+        for look, (red, green, blue, count) in enumerate(sums):
+            if count > self.MIN_MODULES:
+                self.colors[look] = (red / count, green / count, blue / count)
+        noise = [[0.0] * 3 for _ in range(3)]
+        total = 0.0
+        for color, (look, certainty) in zip(colors, looks):
+            difference = [value - usual for value, usual in zip(color, self.colors[look])]
+            if any(abs(value) > self.DAMAGED for value in difference):
+                continue
+            # Uncertain ones are those with much noise, so they count a little, too.
+            weight = max(certainty, 0.05)
+            for row, a in zip(noise, difference):
+                for i, b in enumerate(difference):
+                    row[i] += weight * a * b
+            total += weight
+        for i, row in enumerate(noise):
+            row[:] = [value / max(total, 1.0) for value in row]
+            row[i] += self.LEAST_NOISE
+        # The inverse of the Cholesky factor of the noise.
+        factor = [[0.0] * 3 for _ in range(3)]
+        for i in range(3):
+            for j in range(i + 1):
+                rest = noise[i][j] - sum(factor[i][k] * factor[j][k] for k in range(j))
+                factor[i][j] = math.sqrt(max(rest, self.LEAST_NOISE * 1e-3)) if i == j else rest / factor[j][j]
+        for column in range(3):
+            for i in range(3):
+                rest = (1.0 if i == column else 0.0) - sum(factor[i][k] * self.whitening[k][column] for k in range(i))
+                self.whitening[i][column] = rest / factor[i][i]
+
+    def whitened(self, color: LinearRGB) -> Scaled:
+        """A color in units in which the noise is the same in each direction."""
+        red, green, blue = [
+            int(min(max(math.floor(sum(a * b for a, b in zip(row, color)) * self.UNIT + 0.5), -self.MOST), self.MOST))
+            for row in self.whitening]
+        return red, green, blue
 
 class RCQR1Reading(RCQRReading):
     """A symbol that has been read.
@@ -390,13 +460,27 @@ class RCQR1(RCQRBase):
         If the image holds several, one of them is read. Raises ValueError
         if none can be read.
         """
-        return QRLocator.read_symbols(raster, False, cls._read_at)[0]
+        return cls.read_in(raster, QRView.ALL)
+
+    @classmethod
+    def read_in(cls, raster: Raster, views: Sequence[QRView]) -> RCQR1Reading:
+        """The same as read, but if the symbol cannot be read in the pixels as
+        they are, it is only looked for in these views. Fewer of them take
+        less time."""
+        return QRLocator.read_symbols(raster, False, views, cls._read_at, cls._restore_at)[0]
 
     @classmethod
     def read_all(cls, raster: Raster) -> List[RCQR1Reading]:
         """All distinct symbols in the image, including copies with the same
         data. An image without a readable symbol gives an empty list."""
-        readings = QRLocator.read_symbols(raster, True, cls._read_at)
+        return cls.read_all_in(raster, QRView.ALL)
+
+    @classmethod
+    def read_all_in(cls, raster: Raster, views: Sequence[QRView]) -> List[RCQR1Reading]:
+        """The same as read_all, but symbols that cannot be read in the pixels
+        as they are are only looked for in these views. Fewer of them take
+        less time."""
+        readings = QRLocator.read_symbols(raster, True, views, cls._read_at, cls._restore_at)
 
         def position(reading: RCQR1Reading) -> Tuple[float, float, float]:
             assert reading.location is not None
@@ -421,6 +505,85 @@ class RCQR1(RCQRBase):
         return RCQR1Reading(reading.code, reading.references, reading.restored, location)
 
     @classmethod
+    def _restore_at(cls, patch: QRPatch, location: QRLocation) -> RCQR1Reading:
+        reading = cls.read_patch(patch)
+        return RCQR1Reading(reading.code, reading.references, reading.restored, location)
+
+    @classmethod
+    def read_patch(cls, patch: QRPatch) -> RCQR1Reading:
+        """Reads a symbol whose modules have to be taken apart.
+
+        What was learned from the modules that are known suffices for most.
+        If the symbol shows layers, the colors that they should have are
+        known for all modules as soon as most of their values are, and they
+        are learned from again.
+        """
+        colors = patch.colors()
+        function = QRCode.function_modules(QRCode.version_of(patch.size))
+        front, light = cls.contrast(colors, function)
+        own = cls.threshold(colors, front, light)
+        references = cls.calibrate(colors, front, light)
+        if references is not None:
+            modules, confidence = cls.reconcile(colors, references.with_noise(colors), function, own)
+            try:
+                code = QRCode.decode(modules, confidence)
+                return RCQR1Reading(code, references, cls.differences(own, code.modules))
+            except ValueError:
+                pass
+        try:
+            code = QRCode.decode(own, cls.certainty(colors, front, light))
+            return RCQR1Reading(code, None, cls.differences(own, code.modules))
+        except ValueError:
+            if references is None:
+                raise
+        shades = RCQR1Shades(references)
+        limit = int(shades.LIMIT * shades.UNIT ** 2)
+        looks = cls.looks(modules, confidence)
+        seen = patch.colors_like([[(shades.colors[look], certainty) for look, certainty in row] for row in looks])
+        shades.measure([color for row in seen for color in row], [look for row in looks for look in row])
+        usual = [shades.whitened(color) for color in shades.colors]
+        costs = [[[min(limit, RCQR1References.distance(color, other)) for other in usual]
+                  for color in map(shades.whitened, row)] for row in seen]
+        modules, confidence = cls.decide(costs, limit, function, own)
+        code = QRCode.decode(modules, confidence)
+        return RCQR1Reading(code, references, cls.differences(own, code.modules))
+
+    @classmethod
+    def looks(cls, modules: Sequence[Sequence[bool]], confidence: Sequence[Sequence[int]]) -> List[List[Tuple[int, float]]]:
+        """Which of the references each module has if these are the values of
+        all (the last one is the front), and how certain that is, from 0 to 1."""
+        size = len(modules)
+        out = []
+        for row in range(size):
+            line = []
+            for column in range(size):
+                certainty = confidence[row][column]
+                look = 1 << RCQR1Palette.LAYERS
+                if not modules[row][column]:
+                    partners = cls.partners(size, row, column)
+                    look = sum(modules[r][c] << layer for layer, (r, c) in enumerate(partners))
+                    certainty = min(certainty, *(confidence[r][c] for r, c in partners))
+                line.append((look, certainty / QRCode.MAX_CONFIDENCE))
+            out.append(line)
+        return out
+
+    @staticmethod
+    def certainty(colors: Sequence[Sequence[RGB]], front: RGB, light: RGB) -> List[List[int]]:
+        """How certain the value of each module is by its own color: not at
+        all in the middle between the front and the usual light module, and
+        entirely where it is like one of them."""
+        total, most = Raster.luma(front) + Raster.luma(light), max(abs(Raster.luma(front) - Raster.luma(light)), 1)
+        limit = QRCode.MAX_CONFIDENCE
+        return [[min(abs(2 * Raster.luma(color) - total) * limit // most, limit) for color in row] for row in colors]
+
+    @classmethod
+    def contrast(cls, colors: Sequence[Sequence[RGB]], function: Sequence[Sequence[Optional[bool]]]) -> Tuple[RGB, RGB]:
+        """The usual colors of dark and of light modules, by those whose value is known."""
+        dark, light = [[color for row, known in zip(colors, function) for color, is_dark in zip(row, known) if is_dark is value]
+                       for value in (True, False)]
+        return cls.median(dark), cls.median(light)
+
+    @classmethod
     def read_colors(cls, colors: Sequence[Sequence[RGB]]) -> RCQR1Reading:
         """Reads a symbol from the color of each module, without the quiet zone.
 
@@ -432,8 +595,7 @@ class RCQR1(RCQRBase):
         function = QRCode.function_modules(QRCode.version_of(size))
         if any(len(row) != size for row in colors):
             raise ValueError("Invalid symbol size")
-        front = cls.median([colors[r][c] for r in range(size) for c in range(size) if function[r][c] is True])
-        light = cls.median([colors[r][c] for r in range(size) for c in range(size) if function[r][c] is False])
+        front, light = cls.contrast(colors, function)
         own = cls.threshold(colors, front, light)
         references = cls.calibrate(colors, front, light)
         if references is not None:
@@ -512,11 +674,19 @@ class RCQR1(RCQRBase):
         each of them, and the combination nearest to the colors seen wins
         (spec/v1.md section 6).
         """
-        size = len(colors)
+        # Many modules have the same color.
+        costs_of = {color: references.costs(color) for color in {color for row in colors for color in row}}
+        return cls.decide([[costs_of[color] for color in row] for row in colors], references.limit, function, own)
+
+    @classmethod
+    def decide(cls, costs_of: Sequence[Sequence[Sequence[int]]], limit: int, function: Sequence[Sequence[Optional[bool]]],
+               own: Sequence[Sequence[bool]]) -> Tuple[List[List[bool]], List[List[int]]]:
+        """reconcile, by how far each module is from each composite and, last,
+        from the front: at most limit, in any unit."""
+        size = len(costs_of)
         modules = [list(row) for row in own]
         confidence = [[0] * size for _ in range(size)]
-        # Many modules have the same color, and most groups the same shape.
-        costs_of = {color: references.costs(color) for color in {color for row in colors for color in row}}
+        # Most groups have the same shape.
         shapes: Dict[Tuple[Tuple[int, ...], ...], List[List[int]]] = {}
         for row in range((size + 1) // 2):
             for column in range((size + 1) // 2):
@@ -527,7 +697,7 @@ class RCQR1(RCQRBase):
                         [-1 if values >> i & 1 else sum((values >> p & 1) << layer for layer, p in enumerate(shown))
                          for i, shown in enumerate(partners)]
                         for values in range(1 << len(group))]
-                costs = [costs_of[colors[r][c]] for r, c in group]
+                costs = [costs_of[r][c] for r, c in group]
                 known = [function[r][c] for r, c in group]
                 # best[i][v]: the least cost at which module i has the value v.
                 best: List[List[Optional[int]]] = [[None, None] for _ in group]
@@ -552,7 +722,7 @@ class RCQR1(RCQRBase):
                         modules[r][c] = dark < light
                         # Three colors that agree make a module certain.
                         confidence[r][c] = min(QRCode.MAX_CONFIDENCE,
-                                               QRCode.MAX_CONFIDENCE * abs(dark - light) // (3 * references.limit))
+                                               QRCode.MAX_CONFIDENCE * abs(dark - light) // (3 * limit))
         return modules, confidence
 
     def __eq__(self, other: object) -> bool:

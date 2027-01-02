@@ -91,11 +91,11 @@ fun CameraView(
         }
         val executor: ExecutorService = Executors.newSingleThreadExecutor()
         val preview: Preview = Preview.Builder()
-            .setResolutionSelector(resolution(Size(1920, 1080)))
+            .setResolutionSelector(resolution(PICTURE))
             .build()
             .apply { setSurfaceProvider { request = it } }
         val analysis: ImageAnalysis = ImageAnalysis.Builder()
-            .setResolutionSelector(resolution(Size(1280, 720)))
+            .setResolutionSelector(resolution(PICTURE))
             .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
             .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
             .build()
@@ -246,3 +246,6 @@ private fun resolution(size: Size): ResolutionSelector =
             ResolutionStrategy(size, ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER),
         )
         .build()
+
+/** The finer the picture, the smaller and the farther away a code can be. */
+private val PICTURE: Size = Size(1920, 1080)

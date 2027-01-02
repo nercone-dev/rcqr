@@ -83,6 +83,59 @@ Each pixel then shows several modules, and the color at the center of a module i
 - From 2 pixels on it made no difference, and more than 6 rounds did not either.
 - Some programs shrink images by the mean of light rather than of sRGB values. Solving in linear light as well, and taking the result that explains the pixels better, read no more symbols, so it was left out.
 
+### What is hard to see is looked for in other views of the image
+
+The reader used to search the pixels as they are, and nothing else. To find out what that misses, pictures were computed the way a camera takes them: light, a lens that blurs it, a sensor with a Bayer filter and the noise of photons, the curve of sRGB, and colors at half the resolution. In these, an ordinary QR code of version 3 was read in two thirds of the pictures at 3 pixels per module, and hardly ever at 2.5. Given the right place, its modules could be told down to 2 pixels, and in the dark nearly always. So two things were missing: finding such symbols, and taking modules apart that blur has mixed.
+
+If a symbol is not read in the pixels as they are, it is looked for in six views of the image (`QRView`), and what is found there is read by [what the symbol tells about its own blur](#blur-is-learned-from-the-symbol). The pixels come first, so images that were read before give the same results.
+
+| View | For |
+|---|---|
+| Softened, at full, half and quarter size | Noise. Each halving takes the mean of four pixels, which halves the noise |
+| Sharpened and then doubled, at full, half and quarter size | Small modules, and large ones that are blurred: half or a quarter as large, their blur is, too, so one filter serves all |
+
+- **They are computed in light, not in sRGB values.** Blur mixes light. Of a dark line on white that is blurred to half the light, the sRGB value is 188 of 255, which looks white: dark lines get thin, and a finder pattern loses its proportions. This is why black on white was worse than white on black before.
+- **Everywhere has the same contrast** (`Light::evened`). The limit between dark and light used to follow from the darkest and the brightest pixel in tiles of a sixteenth of the image, so a lamp beside a dark symbol hid it, and a difference of less than 24 counted as none. Now the range is measured in tiles of 16 pixels and interpolated between them. It is taken from the softened image, as single noisy pixels and the overshoot of sharpening make it too wide.
+- **Three thresholds for each polarity.** In light, layers on a bright background reach beyond the middle, and those on a dark one stay below an eighth, so the two polarities need different ones. One each read 57% of the test pictures, two 64%, and three 66%.
+- **Whole numbers only.** The weights of all filters are fractions of powers of two, so Python, Rust and GPUs get the same pixels to the last bit.
+- **Doubling matters most.** Without the sharpened and doubled view at full size, 34% of the test pictures were read instead of 64%. It also takes more time than the others together, so it comes last. Searching every third of its rows instead of every second took an eighth less time, but lost 3 points.
+
+Not taken:
+
+- A neural network, which would need a model to ship, training data, and a second implementation in Python without packages.
+
+### Blur is learned from the symbol
+
+Which blur there is differs: the lens, a hand that shakes, the processing of the camera. But a reader knows many modules in advance: finder, timing and alignment patterns, and the quiet zone. `QRPatch` samples the light at points half a module apart, and finds by least squares the weights with which the 49 points in and around a module give its value best (an equalizer, as modems use it). Then it decides all modules, takes those as known that are certain, and learns again. That undoes any blur that is the same in the whole symbol, as far as noise allows, and needs no model of it.
+
+- At the right place, this read 65% of the first set of test pictures, and the mean of nine points 42%. With blur of half a module and more it was 78% and 0%.
+- Modules of less than four pixels are sampled with a Lanczos window. Linear interpolation blurs more between pixels than on them, and weights that are the same for all modules cannot undo that.
+- A place where less than 85% of the known modules come out right shows no symbol. This is checked before anything else is done with it, and costs nothing: no picture was lost up to 92%.
+- Brightness is relative to the darkest and the brightest places within four modules, so shadows across a symbol do not matter.
+- An ordinary QR code has a confidence for each module here, by how far it is from the middle, so unsure codewords are erased as with layers. In the pixels as they are that was left as it was.
+- With layers, there is more to learn from: once most values are known, so are the colors that all modules should have. Each channel is then learned by itself, from the brightness around a module and from colors with less detail, as most cameras keep only a quarter of them. Colors are compared in units of the noise in each direction (a whitening by its covariance), and the colors of the references are measured anew. For the palette Light, whose layers are near its background, this read 37% of small symbols in the dark instead of 28%; for the others it makes hardly any difference. Once is enough: four rounds read 54.0% instead of 53.8%, and took four times as long.
+- The smoothest curve through pixels goes below 0 beside an edge. The levels are kept at 0 or more: a black area on a symbol once led to a division by 0 in Python.
+- None of more than 30,000 pictures was read with wrong content, among them 18,000 that were nearly hopeless, and 7,000 of noise and patterns.
+
+Percent of pictures that were read, of 60 each, version 3-M, before (0.6.0) and now. *Lens* is a blur of 0.6 pixels (standard deviation) and a Bayer filter; *dusk* has 6 pixels per module and so much light that white has this share of the full one, where 0.05 is 63 of 255 and 0.02 is 39; *shrunk* is made smaller by averaging, without a lens.
+
+| | Ordinary | | Dark | | Light | |
+|---|---:|---:|---:|---:|---:|---:|
+| Lens, 3 pixels | 67 | 100 | 100 | 100 | 98 | 100 |
+| Lens, 2.5 pixels | 5 | 100 | 97 | 100 | 30 | 100 |
+| Lens, 2 pixels | 0 | 100 | 15 | 100 | 0 | 90 |
+| Lens, 1.7 pixels | 0 | 92 | 2 | 87 | 0 | 17 |
+| Dusk, 0.03 | 90 | 100 | 78 | 100 | 40 | 98 |
+| Dusk, 0.02 | 2 | 97 | 0 | 98 | 0 | 2 |
+| Shrunk, 1.3 pixels | 48 | 97 | 100 | 100 | 87 | 98 |
+| Shrunk, 1.2 pixels | 7 | 83 | 97 | 98 | 48 | 63 |
+
+The time is the price. Milliseconds on an Apple M5 for an image without a code, and in parentheses before: 29 (1.5) at 1280 x 720, 73 (2.7) at 1920 x 1080, and 413 (12) at 4000 x 3000. A symbol that is read in the pixels as they are takes as long as before, but `read_all` always looks for more. Whoever has no use for that chooses fewer views (`read_in`, `read_all_in`).
+
+Images can be made to be slow, and there are six views to be slow in. Of 2,700 symbols that were read in test pictures, none needed more than 127 triples of finder patterns, or more than five places within a module of each other. So a symbol is given up after eight such places (`MAX_RETRIES`), and the image after 256 triples in a row that have a place for a symbol, but show none (`MAX_FAILED_TRIPLES`). Triples without such a place cost little and do not count: when they did, large photographs were given up before the last view, which shows small symbols. With these limits, the slowest images that were found take a second up to 12 megapixels, and 2.3 at 64.
+
+The views take memory: with the image itself, up to 28 bytes per pixel, most at 16 megapixels. Larger images are not doubled. Each step frees what the next one does not need.
+
 ### Both copies of the format information are tried
 
 Damage can turn one copy of the format information into that of another format. Taking the first one that can be read made 151 of 400 symbols unreadable whose other copy was intact. All that the copies can mean are tried, the one with the least damage first. The order matters: a block of level Q is also a valid block of level M where the generator polynomial of M divides that of Q, so a wrong format can give the right text with the wrong level.
@@ -117,6 +170,7 @@ The Rust implementation does what treats many pixels, modules, candidates or blo
 | Kernels | Work |
 |---|---|
 | `LumaKernels` | Brightness of pixels in the order in which they came |
+| `LightKernels` | The views of an image: halving, softening, sharpening, the same contrast everywhere, doubling |
 | `QRLocatorKernels` | Limits between dark and light, runs of dark and light pixels and their proportions, comparing patterns at many places, the fourth corner, refinement, the pixels under modules, separation of small modules |
 | `QRCodeKernels` | Drawing with each mask, penalties, collecting codewords |
 | `ReedSolomonKernels` | Check symbols, and every attempt of the error correction |
@@ -127,6 +181,7 @@ These stay on the host:
 - PNG, SVG, segments and text: each byte depends on those before it.
 - Merging finder patterns, choosing triples, walking along single lines from a finder pattern, and the search steps of the refinement: a few dozen steps, each of which needs the result of the one before.
 - The BCH codes (32 or 64 codewords), and medians of a few hundred values: they take less time than a dispatch.
+- Sampling a patch and learning from it: some thousand points for most symbols, and equations with 50 unknowns.
 - Pixel formats, and drawing cells. An image keeps the pixels as they came, and they become RGB only if somebody asks for all of them. Kernels did this before, for which each image went to the device and back.
 
 ### Finder patterns are found by their runs
@@ -177,10 +232,33 @@ One thread is used (`Processor::MAX_THREADS`). With two, an image was read in ab
 
 `RCQRTracker` reads each symbol of the image before where it is expected, and searches the whole image only once in five images, or if a symbol is not there. At 1280 x 720 that takes 0.25 ms for a symbol, in the place of 5 to 10 for all of the image, so that every frame of a camera can be read.
 
+- Each search of a whole image uses the pixels as they are and one of the six views, and the next search another one. All of them in one image would take 73 ms at 1920 x 1080, and now it is 15 on average for images without a code. What can only be seen in one view is found after six searches at the latest. From then on it is read where it is expected, in the views that suit the size of its modules (`QRView::suits`): large ones are seen as well in the smaller views, and a symbol that fills the image would take as long as a search in all of them. Choosing views that way lost none of the test pictures.
+- Symbols are followed before the whole image is searched, and one that was read keeps its number unless the search finds it nearby. As a search may not show a symbol that is hard to see, its number used to go to a copy elsewhere that is easy to see, each time there was one.
 - A symbol is read again each time, rather than only its corners followed: that is cheap, and nothing can be taken for a symbol that is none.
 - Symbols are the same if they have the same data, and of copies those nearest to where they are expected. With a wide margin, the part of the image around a symbol can show a copy as well, so the first one that is read there only counts if it is nearer to the expected place than half its side. A copy that was read in the same image already comes first, and one that was lost last: otherwise one symbol could be given for two. Their numbers only grow, so that none is given twice.
 - A symbol that is missing leads to a search of the whole image at once, but only the first time: otherwise one that has left would make each image as slow as without a tracker. For the next few images it is only looked for where it was, as it may just have been blurred.
 - It counts images, not time, as it knows nothing about a clock.
+
+### Frames are added up in the dark
+
+On an iPhone 17, codes far away and small ones were read much better than before, but those in the dark as seldom as before. A phone takes noise away with the details in it, and exposes for longer, in which the hand shakes. Neither was in the pictures that were computed until then. With both, a single frame is not enough.
+
+So while no symbol is in sight, `RCQRTracker` adds up eight frames (`Burst`) and looks for symbols in the result, as cameras do for night pictures. Each frame is moved to where it fits the first one best, by comparing both at a 32nd to half of their size. This needs no symbol, so it was wrong to leave it out at first because a symbol would have to be found in each frame.
+
+Percent of scenes in which an ordinary code was found within 24 frames, of 8 each, with noise reduction, a hand that moves up to 9 pixels and 0.3 degrees between frames, and an exposure of 1/30 seconds:
+
+| Modules, light, shake in pixels per second | Single frames | Added up |
+|---|---:|---:|
+| 5 pixels, 3000, 250 | 0 | 100 |
+| 5 pixels, 1500, 100 | 0 | 100 |
+| 5 pixels, 1500, 250 | 0 | 38 |
+| 8 pixels, 750, 250 | 0 | 100 |
+| 5 pixels, 750, 100 | 0 | 25 |
+
+- Shifts are whole pixels: where modules are so small that half a pixel matters, there is too little light for them in the dark anyway. For the same reason the view for the smallest modules, which takes longest, is not used here.
+- As soon as a symbol is in sight, nothing is added up, so it costs nothing then. Otherwise it takes 11 ms on average for each frame of 1920 x 1080 on an Apple M5, and up to 50 more for every eighth. That is half as much again as the search itself.
+- A symbol that only the sum shows is seen in one of eight frames. The applications keep it in their list for two seconds, which bridges that. It can have left just then, and be shown once more.
+- The sum is made brighter before it gets 256 values again, or what was gained would be rounded away.
 - The results of `read` and `read_all` do not change: the tracker is made of them.
 
 ### Results are the same as before

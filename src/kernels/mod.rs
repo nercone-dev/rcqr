@@ -9,12 +9,16 @@
 //! written, so every device with `f64` gives the results of the Python
 //! implementation.
 
+mod burst;
+mod light;
 mod luma;
 mod qrcode;
 mod qrlocator;
 mod rcqr1;
 mod reedsolomon;
 
+pub use burst::BurstKernels;
+pub use light::LightKernels;
 pub use luma::LumaKernels;
 pub use qrcode::QRCodeKernels;
 pub use qrlocator::QRLocatorKernels;
@@ -31,6 +35,8 @@ impl Kernels {
     #[allow(dead_code)] // Only the build script calls it.
     pub fn rehearse(device: &Device) -> Result<()> {
         LumaKernels::rehearse(device)?;
+        LightKernels::rehearse(device)?;
+        BurstKernels::rehearse(device)?;
         ReedSolomonKernels::rehearse(device)?;
         QRCodeKernels::rehearse(device)?;
         RCQR1Kernels::rehearse(device)?;

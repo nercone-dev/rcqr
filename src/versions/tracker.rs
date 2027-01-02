@@ -1,5 +1,5 @@
 use crate::error::Error;
-use crate::helpers::{Point, Raster};
+use crate::helpers::{Burst, Point, QRView, Raster};
 use crate::versions::{RCQRBase, RCQRReading};
 
 /// How an [`RCQRTracker`] looks for symbols.
@@ -14,11 +14,14 @@ pub struct RCQRTrackerOptions {
     /// How far around the place where a symbol is expected it is looked for, in lengths of
     /// its longer side.
     pub margin: f64,
+    /// While no symbol is in sight, so many images are added up to one with less noise, in which
+    /// symbols are looked for, too. That finds them in the dark. 0 and 1 stand for none.
+    pub burst: usize,
 }
 
 impl Default for RCQRTrackerOptions {
     fn default() -> RCQRTrackerOptions {
-        RCQRTrackerOptions { interval: 5, patience: 30, margin: 0.3 }
+        RCQRTrackerOptions { interval: 5, patience: 30, margin: 0.3, burst: 8 }
     }
 }
 
@@ -84,6 +87,8 @@ impl RCQRArea {
 struct RCQRTrack {
     id: u64,
     data: Vec<u8>,
+    /// The size in modules.
+    size: usize,
     area: RCQRArea,
     /// How far it moved from one image to the next.
     motion: Point,
@@ -91,10 +96,21 @@ struct RCQRTrack {
     missed: usize,
 }
 
+impl RCQRTrack {
+    /// The views that can show it. With large modules, those that take long are not among them.
+    fn views(&self) -> Vec<QRView> {
+        // Turned by 45 degrees, a symbol looks larger by a factor of 1.41.
+        let module = self.area.side() / (1.5 * self.size as f64);
+        QRView::ALL.into_iter().filter(|view| view.suits(module)).collect()
+    }
+}
+
 /// Follows the symbols in images that come one after another, as from a camera.
 ///
 /// The whole image is only searched from time to time. In between, each symbol is read
-/// where it is expected, which takes a fraction of the time.
+/// where it is expected, which takes a fraction of the time. To look for symbols that are hard
+/// to see takes longer than to search the pixels as they are, so each search of a whole image
+/// uses another one of the views of [`QRView::ALL`].
 #[derive(Clone, Debug)]
 pub struct RCQRTracker<V> {
     options: RCQRTrackerOptions,
@@ -102,6 +118,10 @@ pub struct RCQRTracker<V> {
     next: u64,
     /// The images since the whole one was searched.
     age: usize,
+    /// The number of the view ([`QRView::ALL`]) in which the whole image is searched next.
+    view: usize,
+    /// The images since a symbol was in sight, up to as many as are added up.
+    burst: Option<Burst>,
     version: std::marker::PhantomData<fn() -> V>,
 }
 
@@ -113,7 +133,7 @@ impl<V: RCQRBase> Default for RCQRTracker<V> {
 
 impl<V: RCQRBase> RCQRTracker<V> {
     pub fn new(options: RCQRTrackerOptions) -> RCQRTracker<V> {
-        RCQRTracker { options, tracks: Vec::new(), next: 0, age: 0, version: std::marker::PhantomData }
+        RCQRTracker { options, tracks: Vec::new(), next: 0, age: 0, view: 0, burst: None, version: std::marker::PhantomData }
     }
 
     pub fn options(&self) -> &RCQRTrackerOptions {
@@ -123,6 +143,7 @@ impl<V: RCQRBase> RCQRTracker<V> {
     /// Forgets all symbols. Those in the next image are new ones.
     pub fn forget(&mut self) {
         self.tracks.clear();
+        self.burst = None;
     }
 
     /// The symbols in the next image, those that came first before the others. Only a
@@ -131,20 +152,25 @@ impl<V: RCQRBase> RCQRTracker<V> {
         // By the number of the track.
         let mut seen: Vec<Option<(RCQRArea, V::Reading)>> = self.tracks.iter().map(|_| None).collect();
         self.age += 1;
+        // Those that were lost a moment ago may only have been blurred. They come last, as a
+        // copy can have taken their place.
+        let (current, lost): (Vec<usize>, Vec<usize>) = (0..self.tracks.len()).partition(|&number| self.tracks[number].missed == 0);
+        let lost: Vec<usize> = lost.into_iter().filter(|&number| self.tracks[number].missed < self.options.interval).collect();
         let mut whole = self.age >= self.options.interval || self.tracks.iter().all(|track| track.missed > 0);
-        if !whole {
-            // Those that were lost a moment ago may only have been blurred. They come last, as a
-            // copy can have taken their place.
-            let (current, lost): (Vec<usize>, Vec<usize>) = (0..self.tracks.len()).partition(|&number| self.tracks[number].missed == 0);
-            for number in current.into_iter().chain(lost.into_iter().filter(|&number| self.tracks[number].missed < self.options.interval)) {
-                seen[number] = self.follow(&self.tracks[number], raster, &seen)?;
-                // It went farther than expected, or is out of sight.
-                whole |= seen[number].is_none() && self.tracks[number].missed == 0;
-            }
+        for number in current.into_iter().chain(lost) {
+            seen[number] = self.follow(&self.tracks[number], raster, &seen)?;
+            // It went farther than expected, or is out of sight.
+            whole |= seen[number].is_none() && self.tracks[number].missed == 0;
         }
         if whole {
             self.age = 0;
             self.search(raster, &mut seen)?;
+            self.view = (self.view + 1) % QRView::ALL.len();
+        }
+        if seen.iter().any(Option::is_some) {
+            self.burst = None;
+        } else {
+            self.gather(raster, &mut seen)?;
         }
         for (track, seen) in self.tracks.iter_mut().zip(&seen) {
             if let Some((area, _)) = seen {
@@ -178,7 +204,8 @@ impl<V: RCQRBase> RCQRTracker<V> {
             let is_other = seen.iter().flatten().any(|(other, _)| other.distance(&area) < other.side() / 2.0);
             (reading.code().data() == track.data && !is_other).then_some((area, reading))
         };
-        let first = match V::read(&part) {
+        let views = track.views();
+        let first = match V::read_in(&part, &views) {
             Ok(reading) => is_it(reading),
             Err(e) if e.is_of_device() => return Err(e),
             Err(_) => return Ok(None),
@@ -187,12 +214,43 @@ impl<V: RCQRBase> RCQRTracker<V> {
             return Ok(first);
         }
         // Another symbol reaches into the part. Of copies, the nearest to the expected place is the same.
-        Ok(V::read_all(&part)?.into_iter().filter_map(is_it).min_by(|(a, _), (b, _)| distance(a).total_cmp(&distance(b))))
+        Ok(V::read_all_in(&part, &views)?.into_iter().filter_map(is_it).min_by(|(a, _), (b, _)| distance(a).total_cmp(&distance(b))))
     }
 
     /// Searches the whole image, for symbols that are followed and for new ones.
     fn search(&mut self, raster: &Raster, seen: &mut Vec<Option<(RCQRArea, V::Reading)>>) -> Result<(), Error> {
-        let readings = V::read_all(raster)?.into_iter();
+        let readings = V::read_all_in(raster, &QRView::ALL[self.view..=self.view])?;
+        self.assign(readings, seen);
+        Ok(())
+    }
+
+    /// Adds the image to those before it, and looks for symbols in all of them together once there are enough.
+    fn gather(&mut self, raster: &Raster, seen: &mut Vec<Option<(RCQRArea, V::Reading)>>) -> Result<(), Error> {
+        if self.options.burst < 2 {
+            return Ok(());
+        }
+        let is_added = match &mut self.burst {
+            Some(burst) => burst.add(raster)?,
+            None => false,
+        };
+        if !is_added {
+            // Too small an image, or a failure of the device, which the next reading tells.
+            self.burst = Burst::new(raster).ok();
+        }
+        let Some(burst) = self.burst.take_if(|burst| burst.count() >= self.options.burst) else {
+            return Ok(());
+        };
+        let (x, y) = burst.shift();
+        // Small modules are lost in the dark, and the view for them takes longer than the others together.
+        let views = &QRView::ALL[..QRView::ALL.len() - 1];
+        let readings = V::read_all_in(&burst.image()?, views)?.into_iter().map(|reading| reading.moved(f64::from(x), f64::from(y)));
+        self.assign(readings.collect(), seen);
+        Ok(())
+    }
+
+    /// Finds out which of the symbols that were read are followed already. The others are new.
+    fn assign(&mut self, readings: Vec<V::Reading>, seen: &mut Vec<Option<(RCQRArea, V::Reading)>>) {
+        let readings = readings.into_iter();
         let mut readings: Vec<_> = readings.filter_map(|reading| Some(Some((RCQRArea::of(&reading)?, reading.code().data(), reading)))).collect();
         // Of copies, those nearest to each other are the same. Where one was read in this very
         // image counts first, then where it is expected, and last where a lost one was.
@@ -205,7 +263,11 @@ impl<V: RCQRBase> RCQRTracker<V> {
             for (place, (area, data, _)) in readings.iter().enumerate().filter_map(|(place, reading)| Some((place, reading.as_ref()?))) {
                 if *data == track.data {
                     let (x, y) = from.way_to(area);
-                    pairs.push((order, (x - motion.0).hypot(y - motion.1), number, place));
+                    let distance = (x - motion.0).hypot(y - motion.1);
+                    // One that was read in this image cannot be somewhere else, too.
+                    if order > 0 || distance < from.side() / 2.0 {
+                        pairs.push((order, distance, number, place));
+                    }
                 }
             }
         }
@@ -220,10 +282,9 @@ impl<V: RCQRBase> RCQRTracker<V> {
             }
         }
         for (area, data, reading) in readings.into_iter().flatten() {
-            self.tracks.push(RCQRTrack { id: self.next, data, area, motion: (0.0, 0.0), missed: 0 });
+            self.tracks.push(RCQRTrack { id: self.next, data, size: reading.code().size(), area, motion: (0.0, 0.0), missed: 0 });
             self.next += 1;
             seen.push(Some((area, reading)));
         }
-        Ok(())
     }
 }

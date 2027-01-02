@@ -57,6 +57,10 @@ nonisolated final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     /// Codes in sight are followed in every frame. While there are none, more frames in a second
     /// would hardly find one sooner, but use up the battery.
     private static let interval: CMTime = CMTime(value: 60, timescale: 1000)
+    /// The finer the picture, the smaller and the farther away a code can be.
+    private static let presets: [AVCaptureSession.Preset] = [.hd1920x1080, .hd1280x720]
+    /// The longest time in which a frame gathers light.
+    private static let exposure: CMTime = CMTime(value: 1, timescale: 30)
     // Only used on `control`.
     private var isConfigured: Bool = false
     private var base: CGFloat = 1
@@ -91,6 +95,7 @@ nonisolated final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         control.async { [self] in
             isWanted = true
             guard configure() else { return send(.trouble(.failed)) }
+            adaptToDarkness()
             if !session.isRunning { session.startRunning() }
             // While it is interrupted, the notification for that tells so.
             if session.isRunning { send(.running) }
@@ -186,8 +191,11 @@ nonisolated final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         output.setSampleBufferDelegate(self, queue: frames)
         session.beginConfiguration()
         defer { session.commitConfiguration() }
-        guard session.canSetSessionPreset(.hd1280x720), session.canAddInput(input) else { return false }
-        session.sessionPreset = .hd1280x720
+        guard
+            let preset = Self.presets.first(where: { session.canSetSessionPreset($0) && device.supportsSessionPreset($0) })
+        else { return false }
+        session.sessionPreset = preset
+        guard session.canAddInput(input) else { return false }
         session.addInput(input)
         guard session.canAddOutput(output) else {
             session.removeInput(input)
@@ -195,7 +203,6 @@ nonisolated final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         }
         session.addOutput(output)
         if (try? device.lockForConfiguration()) != nil {
-            if device.isAutoFocusRangeRestrictionSupported { device.autoFocusRangeRestriction = .near }
             // A camera that begins with the ultra wide lens is to show what the wide one does.
             if device.constituentDevices.first?.deviceType == .builtInUltraWideCamera,
                let factor = device.virtualDeviceSwitchOverVideoZoomFactors.first {
@@ -219,6 +226,17 @@ nonisolated final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         base = device.videoZoomFactor
         isConfigured = true
         return true
+    }
+
+    /// Lets the camera gather more light where there is little, but not by longer exposures: a hand
+    /// shakes, and the tracker takes noise away by adding up frames. What the camera can do depends on
+    /// the format of its pictures, which is only known once the session is configured.
+    private func adaptToDarkness() {
+        guard let device, (try? device.lockForConfiguration()) != nil else { return }
+        if device.isLowLightBoostSupported { device.automaticallyEnablesLowLightBoostWhenAvailable = true }
+        let most = CMTimeMaximum(device.activeFormat.minExposureDuration, CMTimeMinimum(device.activeFormat.maxExposureDuration, Self.exposure))
+        device.activeMaxExposureDuration = most
+        device.unlockForConfiguration()
     }
 
     // The system shows controls only if there is a delegate. Nothing else has to change for them.

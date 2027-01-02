@@ -9,6 +9,8 @@ from .homography import Homography, Point
 from .luma import Luma
 from .warp import Warp
 from .qrcode import QRCode
+from .qrpatch import QRPatch
+from .qrview import QRView, QRViews
 from .raster import RGB, Raster
 
 T = TypeVar("T")
@@ -35,6 +37,10 @@ class QRLocation:
         """The same location in an image of which this one is the part that begins at (x, y)."""
         return QRLocation(self.size, self.transform.moved(x, y), self.inverted)
 
+    def scaled(self, factor: float) -> QRLocation:
+        """The same location in an image that is this many times as large."""
+        return QRLocation(self.size, self.transform.scaled(factor), self.inverted)
+
     def mirrors(self, other: QRLocation) -> bool:
         """Whether this is the other location seen in a mirror: the same place
         with rows and columns exchanged."""
@@ -42,6 +48,10 @@ class QRLocation:
 
     def is_near(self, other: QRLocation) -> bool:
         """Whether reading at either location gives about the same colors."""
+        return self.is_within(other, self.SAME)
+
+    def is_within(self, other: QRLocation, modules: float) -> bool:
+        """Whether all corners of the other one are within so many modules of those of this one."""
         if self.size != other.size or self.inverted != other.inverted:
             return False
         try:
@@ -49,7 +59,7 @@ class QRLocation:
         except ValueError:
             return False
         distances = [math.hypot(x1 - x0, y1 - y0) for (x0, y0), (x1, y1) in zip([a[0], a[0], *a], [a[1], a[2], *b])]
-        return max(distances[2:]) < self.SAME * min(distances[:2]) / self.size
+        return max(distances[2:]) < modules * min(distances[:2]) / self.size
 
 class QRFinder:
     """A finder pattern candidate: its center in pixels, the module size
@@ -63,6 +73,10 @@ class QRFinder:
         self.y: float = y
         self.module: float = module
         self.hits: int = hits
+
+    def scaled(self, factor: float) -> QRFinder:
+        """The same finder pattern in an image that is this many times as large."""
+        return QRFinder(self.x * factor, self.y * factor, self.module * factor, self.hits)
 
     def distance(self, other: QRFinder) -> float:
         return math.hypot(other.x - self.x, other.y - self.y)
@@ -98,6 +112,14 @@ class QRLocator:
     # The most modules that are looked at in all places where symbols may be. Images with
     # many symbols need less than a tenth of it, those made to be slow would take more (.docs/design.md).
     MAX_TRIED_MODULES: ClassVar[int] = 1 << 21
+    # Places within a module of each other show the same symbol. If it could not be read in so many
+    # of them, it is damaged.
+    MAX_RETRIES: ClassVar[int] = 8
+    # So many triples in a row that have a place for a symbol, but show none, tell that the image has no more.
+    MAX_FAILED_TRIPLES: ClassVar[int] = 256
+    # The most modules that are taken apart (QRPatch) in all places, each of which takes many times
+    # as long as one that is only looked at.
+    MAX_PATCHED_MODULES: ClassVar[int] = 1 << 18
     MAX_TRIPLES: ClassVar[int] = 36
     # The most symbols of which one finder pattern is missing.
     MAX_PAIRS: ClassVar[int] = 10
@@ -118,13 +140,19 @@ class QRLocator:
     MIXED_ROUNDS: ClassVar[int] = 6
     RUNS: ClassVar[Pattern[bytes]] = re.compile(rb"\x00+|\x01+")
 
-    def __init__(self, raster: Raster, inverted: bool, threshold: float = 0.6, luma: Optional[Luma] = None) -> None:
-        """luma is that of the raster; several locators can share it."""
+    def __init__(self, raster: Raster, inverted: bool, threshold: float = 0.6, luma: Optional[Luma] = None,
+                 least: float = MIN_MODULE, step: Optional[int] = None) -> None:
+        """luma is that of the raster, or a view of it; several locators can
+        share it. Modules of less than least pixels are not looked for, and
+        only every step-th row is searched, or as many as the size of the
+        image asks for."""
         if not 0 < threshold < 1:
             raise ValueError("threshold must be between 0 and 1")
         self.luma: Luma = raster.to_luma() if luma is None else luma
         self.inverted: bool = inverted
         self.threshold: float = threshold
+        self.least: float = least
+        self.step: Optional[int] = step
         width, height = self.luma.width, self.luma.height
         self.tile: int = max(8, (max(width, height) + self.TILES - 1) // self.TILES)
         self.columns: int = (width + self.tile - 1) // self.tile
@@ -335,12 +363,13 @@ class QRLocator:
 
     def search(self) -> None:
         height = self.luma.height
-        step = max(1, height // self.SCAN_LINES)
+        step = max(1, height // self.SCAN_LINES) if self.step is None else self.step
         rows = range(step // 2, height, step)
         crossed = self.scan(rows)
         found = self.merge(crossed)
-        self.left_out = step > 1
-        if len(found) < 3 and step > 1:
+        # A step that was asked for stays.
+        self.left_out = step > 1 and self.step is None
+        if len(found) < 3 and self.left_out:
             crossed += self.scan(y for y in range(height) if y not in rows)
             # Stable: those of a row stay in their order.
             crossed.sort(key=lambda place: place[0])
@@ -377,7 +406,7 @@ class QRLocator:
                 # Between pixels, a run is up to a pixel longer or shorter than in
                 # whole ones. Most are dropped here, before that is worked out.
                 module = (starts[i + 5] - starts[i] + 1) / 7
-                if (module < self.MIN_MODULE or starts[i + 3] - starts[i + 2] - 1 > 4.2 * module
+                if (module < self.least or starts[i + 3] - starts[i + 2] - 1 > 4.2 * module
                         or starts[i + 1] - starts[i] - 1 > 1.6 * module or starts[i + 2] - starts[i + 1] - 1 > 1.6 * module):
                     continue
                 edges = [self.edge(x, y) for x in starts[i:i + 6]]
@@ -474,12 +503,93 @@ class QRLocator:
             yield corner, a, b
 
     @classmethod
-    def read_symbols(cls, raster: Raster, multiple: bool, decode: Callable[[List[List[RGB]], QRLocation], T]) -> List[T]:
-        """Once a symbol is read, skip its finders in all remaining passes.
-        Equal data elsewhere count separately."""
+    def read_symbols(cls, raster: Raster, multiple: bool, views: Sequence[QRView],
+                     decode: Callable[[List[List[RGB]], QRLocation], T],
+                     restore: Callable[[QRPatch, QRLocation], T]) -> List[T]:
+        """Reads the symbols in an image, or one of them unless it is for
+        multiple: first in its pixels as they are, and then, for what was not
+        found or could not be read there, in views of it.
+
+        decode reads a symbol from the colors of its modules, and restore one
+        whose modules have to be taken apart first. Both raise ValueError if
+        they cannot, and so does this if there is none, unless it is for
+        multiple.
+        """
+        occupied: List[QRFinder] = []
+        readings, problem = cls.read_pixels(raster, multiple, occupied, decode)
+        if multiple or not readings:
+            readings += cls.read_views(raster, multiple, views, occupied, restore)
+        if not readings and not multiple:
+            raise ValueError(problem)
+        return readings
+
+    @classmethod
+    def read_views(cls, raster: Raster, multiple: bool, views: Sequence[QRView], occupied: List[QRFinder],
+                   restore: Callable[[QRPatch, QRLocation], T]) -> List[T]:
+        """Reads symbols that are seen in these views of the image. Their
+        colors are taken from the image itself. Finder patterns in occupied
+        belong to symbols that were read, and those of the symbols that are
+        read here are added."""
+        readings: List[T] = []
+        if not views:
+            return readings
+        looks = QRViews(raster.to_luma())
+        known: List[QRLocation] = []
+        patched = failures = 0
+        for view in views:
+            luma = looks.look(view)
+            if luma is None:
+                continue
+            for threshold, inverted in QRView.THRESHOLDS:
+                locator = cls(raster, inverted, threshold, luma, view.least_module, view.step)
+                locator.finders = [finder for finder in locator.finders
+                                   if not any(old.is_near(finder.scaled(view.scale)) for old in occupied)]
+                for triple in locator.triples():
+                    finders = [finder.scaled(view.scale) for finder in triple]
+                    if any(old.is_near(finder) for finder in finders for old in occupied):
+                        continue
+                    if failures == cls.MAX_FAILED_TRIPLES:
+                        return readings
+                    last: Optional[Tuple[QRLocation, QRPatch]] = None
+                    before = patched
+                    for location in locator.fit_both(*triple):
+                        location = location.scaled(view.scale)
+                        if (sum(location.is_within(other, 1.0) for other in known) >= cls.MAX_RETRIES
+                                or any(location.is_near(other) for other in known)):
+                            continue
+                        known.append(location)
+                        patched += location.size ** 2
+                        if patched > cls.MAX_PATCHED_MODULES:
+                            return readings
+                        try:
+                            if last is not None and location.mirrors(last[0]):
+                                patch = last[1].transposed()
+                            else:
+                                last = None
+                                patch = QRPatch(raster, location)
+                                last = location, patch
+                            readings.append(restore(patch, location))
+                        except ValueError:
+                            continue
+                        if not multiple:
+                            return readings
+                        occupied.extend(finders)
+                        # What was read does not count.
+                        failures, patched = 0, before
+                        break
+                    failures += patched > before
+        return readings
+
+    @classmethod
+    def read_pixels(cls, raster: Raster, multiple: bool, occupied: List[QRFinder],
+                    decode: Callable[[List[List[RGB]], QRLocation], T]) -> Tuple[List[T], str]:
+        """Reads symbols in the pixels as they are, and tells what was wrong
+        with the last one that could not be read.
+
+        Once a symbol is read, skip its finders, which are added to occupied,
+        in all remaining passes. Equal data elsewhere count separately."""
         readings: List[T] = []
         known: List[QRLocation] = []
-        occupied: List[QRFinder] = []
         failed_warps = tried = counted = 0
         problem = "No symbol found"
         for locator, partial in cls.passes(raster):
@@ -491,9 +601,7 @@ class QRLocator:
                     tried += sum(place.size ** 2 for place in known[counted:])
                     counted = len(known)
                     if tried > cls.MAX_TRIED_MODULES:
-                        if not multiple:
-                            raise ValueError(problem)
-                        return readings
+                        return readings, problem
                     try:
                         reading = decode(colors, location)
                     except ValueError as error:
@@ -523,11 +631,9 @@ class QRLocator:
                         continue
                 readings.append(reading)
                 if not multiple:
-                    return readings
+                    return readings, problem
                 occupied.extend(triple)
-        if not multiple:
-            raise ValueError(problem)
-        return readings
+        return readings, problem
 
     def samples(self, raster: Raster, triple: Tuple[QRFinder, QRFinder, QRFinder], partial: bool,
                 known: List[QRLocation]) -> Iterator[Tuple[QRLocation, List[List[RGB]]]]:

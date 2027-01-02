@@ -1,5 +1,6 @@
 use crate::error::Error;
-use crate::helpers::Mirrored;
+use crate::helpers::{Mirrored, Processor};
+use crate::kernels::LightKernels;
 use mibri::Buffer;
 
 /// The brightness of an image: one value of 0 to 255 per pixel, row by row
@@ -45,6 +46,21 @@ impl Luma {
     /// The values on the shared [`crate::helpers::Processor`].
     pub fn buffer(&self) -> Result<&Buffer<u8>, Error> {
         self.data.buffer()
+    }
+
+    /// The same image with twice as many pixels in each direction, on smooth curves through those
+    /// here. This one is freed on the way, as both can be large.
+    pub fn doubled(self) -> Result<Luma, Error> {
+        let processor = Processor::shared()?;
+        let (wide, high) = (self.width * 2, self.height * 2);
+        let (width, height) = (Processor::count(self.width)?, Processor::count(self.height)?);
+        let across = processor.buffer::<u8>(wide * self.height)?;
+        processor.run(LightKernels::double_across(self.buffer()?, width, &across), height)?;
+        drop(self);
+        let out = processor.buffer::<u8>(wide * high)?;
+        processor.run(LightKernels::double_down(&across, Processor::count(wide)?, height, &out), Processor::count(high)?)?;
+        drop(across);
+        Ok(Luma::from_mirrored(wide, high, Mirrored::from_buffer(out)?))
     }
 
     /// # Panics

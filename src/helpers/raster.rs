@@ -3,8 +3,9 @@ use std::io::Cursor;
 use std::sync::OnceLock;
 
 use crate::error::Error;
-use crate::helpers::{Grid, Luma, Mirrored, Processor};
-use crate::kernels::LumaKernels;
+use crate::helpers::{Grid, Light, Luma, Mirrored, Processor};
+use crate::kernels::{BurstKernels, LumaKernels};
+use mibri::Buffer;
 
 /// Red, green and blue, 0 to 255 each.
 pub type RGB = [u8; 3];
@@ -265,6 +266,27 @@ impl Raster<'_> {
             processor.run(kernel, Processor::count(count)?)?;
         }
         Ok(Luma::from_mirrored(self.width, self.height, Mirrored::from_buffer(out)?))
+    }
+
+    /// Adds the light of each pixel to `sums`, which has three numbers for each, and 1 to `counts`.
+    /// What is there shows the same as this image so many pixels further right and down. Opacity is left out.
+    pub(super) fn add_light(&self, sums: &Buffer<u32>, counts: &Buffer<u8>, (right, down): (i32, i32)) -> Result<(), Error> {
+        let processor = Processor::shared()?;
+        let order = self.format.order().map(|place| place as u32);
+        let kernel = BurstKernels::add(
+            &processor.upload(&self.source)?,
+            &Light::table()?,
+            self.format.samples() as u32,
+            Processor::count(self.stride)?,
+            &processor.upload(&order)?,
+            Processor::count(self.width)?,
+            Processor::count(self.height)?,
+            right,
+            down,
+            sums,
+            counts,
+        );
+        processor.run(kernel, Processor::count(self.height)?)
     }
 
     pub fn to_png(&self) -> Result<Vec<u8>, Error> {

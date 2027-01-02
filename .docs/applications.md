@@ -24,6 +24,7 @@ What `apps/ios` and `apps/android` have in common, and where they differ on purp
 Behaviour that is the same:
 
 - While a code is in sight, every frame of the camera is read, so that outlines do not lag behind (`RCQRTracker`, [design.md](design.md#symbols-are-followed-from-image-to-image)). While there is none, a frame is read at most every 60 ms. It was every 80 ms always before, and outlines moved in steps. The camera stops while a result, a picker or another screen is in front, and the last picture stays behind the result.
+- The frames that are read have 1920 x 1080 pixels, the same as the picture on the screen. They had 1280 x 720, with which a code had to be a third nearer. On iOS, a camera that cannot do that gives 1280 x 720.
 - An outline is gone 0.15 seconds after its code was seen last, as it would be in the wrong place. The code stays in the list for 2 seconds, so that the list does not change whenever a frame is blurred. Codes that were in sight when the camera stopped get 3 seconds to be seen again.
 - The list grows upwards: the first code is at the bottom, and stays where it is when others come. If it moved, somebody who is about to tap it would open the code that took its place. The numbers are those in the picture.
 - A code that comes in sight is felt once, and read out by screen readers. Opening it is not felt again.
@@ -35,6 +36,7 @@ Behaviour that is the same:
 - A palette without a name gets the usual one. Several can have the same colors; the one that was chosen or saved last is the chosen one.
 - What is saved, and what happens if that file cannot be read, is in [design.md](design.md#applications).
 
+- Reading takes up to 28 bytes of memory per pixel ([design.md](design.md#what-is-hard-to-see-is-looked-for-in-other-views-of-the-image)). On Android, the limit for images follows from the free memory (`PhotoReader`), so change both together.
 - The image or the last picture of the camera is behind the result. Each outline has a white edge. Numbers match the list of readings to their positions, including copies with the same data. Selecting one highlights its outline. Returning to the list keeps the same picture and results.
 - Failures of saving stay until they were read; successes are shown for a moment.
 - The picture of the camera can be made larger with two fingers, and a tap focuses.
@@ -59,6 +61,8 @@ Camera Control, the Action button, Control Center and the Lock Screen can open t
 - The camera starts when the view of the capture extension appears. `scenePhase` is always `background` there ([as others found, too](https://github.com/JuniperPhoton/LockedCameraCaptureExtensionDemo)), and waiting for `active` left the screen black.
 - This cannot be tried in a simulator, which has neither a camera nor the button.
 
+The camera used to focus on near things only (`autoFocusRangeRestriction`), which is faster for a code in the hand, but leaves one across a room blurred. It may focus on everything now.
+
 ## Testing and releasing
 
 The applications are a part of `test.yml` and `release.yml`, like everything else here. There is no workflow of their own: a release would then not wait for their tests, nor have the APK.
@@ -80,6 +84,7 @@ Each application follows the guidelines of its system: Apple's Human Interface G
 | Sources for images | A menu in the toolbar | Buttons in a floating toolbar, with the light | Same |
 | Problems with an image, and with saving | Alerts | Snackbars for an image, dialogs for saving | iOS has nothing like a snackbar for what must be read |
 | Where *Save image* saves | In the photos | In the photos; on Android 8 and 9 in a place that the user chooses | Older versions would need access to all files |
+| Where there is little light | The low light mode of the camera, if it has one, and no frame is exposed for more than 1/30 seconds | What the camera does by itself | iOS does the first only for applications that ask for it. Of pictures computed with a hand that shakes, fewer could be read with the 1/24 seconds to which iOS can lengthen exposures |
 | Opening the camera from outside | Camera Control, the Action button, Control Center, the Lock Screen | No | Android has nothing that an application can offer for this to all devices |
 | A code whose outline is opened | Its picture is the last one of the camera | The next frame that shows it, which takes a moment | The preview of Android goes dark when the camera stops |
 | Limit for images | 32 million pixels; larger ones are made smaller. Above 200 million they are refused, and above 64 million if they are neither JPEG, HEIC nor PNG | 32 million, or less if the device has little free memory; larger ones are made smaller | Old devices with Android have little memory. Android makes images smaller while it decodes them. iOS holds some kinds as a whole for that: a GIF of 270 KB with 400 million pixels took 3.4 GB |

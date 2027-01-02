@@ -40,7 +40,7 @@ class ScanTest {
         assertEquals(1, PhotoReader.sampleSize(-1, -1, limit))
         assertEquals(256, PhotoReader.sampleSize(1_000_000, 1_000_000, limit))
         assertEquals(limit, PhotoReader.pixelLimit(8_000_000_000))
-        assertEquals(10_000_000L, PhotoReader.pixelLimit(320_000_000))
+        assertEquals(10_000_000L, PhotoReader.pixelLimit(560_000_000))
         assertEquals(4_000_000L, PhotoReader.pixelLimit(0))
     }
 

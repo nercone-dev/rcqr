@@ -38,6 +38,10 @@ class Homography:
         a, b, c, d, e, f, g, h, i = self.matrix
         return Homography((b, a, c, e, d, f, h, g, i))
 
+    def scaled(self, factor: float) -> "Homography":
+        """The map that takes each point this many times as far from the origin as this one."""
+        return Homography([value * factor for value in self.matrix[:6]] + list(self.matrix[6:]))
+
     def moved(self, x: float, y: float) -> "Homography":
         """The map that takes each point this far from where this one takes it."""
         a, b, c, d, e, f, g, h, i = self.matrix

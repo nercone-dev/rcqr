@@ -3,7 +3,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import ClassVar, List, Optional, Sequence
 
-from ..helpers import QRCode, QRLocation, Raster
+from ..helpers import QRCode, QRLocation, QRView, Raster
 from ..helpers.raster import RGB
 
 class RCQRReading(ABC):
@@ -62,6 +62,18 @@ class RCQRBase(ABC):
     @abstractmethod
     def read_all(cls, raster: Raster) -> Sequence[RCQRReading]:
         """Reads all symbols in an image; none give an empty list."""
+
+    @classmethod
+    def read_in(cls, raster: Raster, views: Sequence[QRView]) -> RCQRReading:
+        """The same as read, but a symbol that cannot be read in the pixels as
+        they are is only looked for in these views. A version that knows none
+        reads as always."""
+        return cls.read(raster)
+
+    @classmethod
+    def read_all_in(cls, raster: Raster, views: Sequence[QRView]) -> Sequence[RCQRReading]:
+        """The same as read_all, with such views."""
+        return cls.read_all(raster)
 
     @classmethod
     @abstractmethod

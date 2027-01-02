@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::warp::Warp;
 use crate::error::Error;
-use crate::helpers::{Grid, Homography, Luma, Mirrored, Point, Processor, QRCode, RGB, Raster};
+use crate::helpers::{Grid, Homography, Luma, Mirrored, Point, Processor, QRCode, QRPatch, QRView, QRViews, RGB, Raster};
 use crate::kernels::QRLocatorKernels;
 use mibri::kernel::{Float, UInt2};
 use mibri::{Buffer, Invocation};
@@ -69,6 +69,10 @@ struct QRSearch {
     tile: usize,
     /// The least and the largest luma of each tile.
     ranges: Buffer<UInt2>,
+    /// The smallest modules that are looked for, in pixels.
+    least: f64,
+    /// Every so many rows are searched; `None` for as many as the size of the image asks for.
+    step: Option<usize>,
     /// The lines that are searched at once: as many that the memory stays small.
     band: usize,
     /// Memory for these lines, which [`QRLocatorKernels::crossings`] describes.
@@ -101,6 +105,8 @@ impl QRSearch {
         Ok(QRSearch {
             tile,
             ranges,
+            least: QRLocator::MIN_MODULE,
+            step: None,
             band,
             dark: processor.buffer(band * QRLocatorKernels::line_length(width))?,
             starts: processor.buffer(band * QRLocatorKernels::line_length(width))?,
@@ -141,6 +147,11 @@ impl QRLocation {
         QRLocation { transform: self.transform.moved(x, y), ..*self }
     }
 
+    /// The same location in an image that is this many times as large.
+    pub fn scaled(&self, factor: f64) -> QRLocation {
+        QRLocation { transform: self.transform.scaled(factor), ..*self }
+    }
+
     /// Whether this is the other location seen in a mirror: the same place
     /// with rows and columns exchanged.
     pub fn mirrors(&self, other: &QRLocation) -> bool {
@@ -149,12 +160,17 @@ impl QRLocation {
 
     /// Whether reading at either location gives about the same colors.
     pub fn is_near(&self, other: &QRLocation) -> bool {
+        self.is_within(other, Self::SAME)
+    }
+
+    /// Whether all corners of the other one are within so many modules of those of this one.
+    pub fn is_within(&self, other: &QRLocation, modules: f64) -> bool {
         let (Some(a), Some(b)) = (self.corners(), other.corners()) else {
             return false;
         };
         let distance = |(x0, y0): Point, (x1, y1): Point| (x1 - x0).hypot(y1 - y0);
         let module = distance(a[0], a[1]).min(distance(a[0], a[2])) / self.size as f64;
-        self.size == other.size && self.inverted == other.inverted && a.into_iter().zip(b).all(|(a, b)| distance(a, b) < Self::SAME * module)
+        self.size == other.size && self.inverted == other.inverted && a.into_iter().zip(b).all(|(a, b)| distance(a, b) < modules * module)
     }
 }
 
@@ -172,6 +188,11 @@ pub struct QRFinder {
 }
 
 impl QRFinder {
+    /// The same finder pattern in an image that is this many times as large.
+    fn scaled(&self, factor: f64) -> QRFinder {
+        QRFinder { x: self.x * factor, y: self.y * factor, module: self.module * factor, hits: self.hits }
+    }
+
     fn distance(&self, other: &QRFinder) -> f64 {
         (other.x - self.x).hypot(other.y - self.y)
     }
@@ -275,6 +296,14 @@ impl QRLocator {
     pub const MAX_FINDERS: usize = Self::GROUP * Self::THRESHOLDS.len();
     const GROUP: usize = 36;
     const MAX_FAILED_WARPS: usize = 6;
+    /// Places within a module of each other show the same symbol. If it could not be read in so many
+    /// of them, it is damaged.
+    const MAX_RETRIES: usize = 8;
+    /// So many triples in a row that have a place for a symbol, but show none, tell that the image has no more.
+    const MAX_FAILED_TRIPLES: usize = 256;
+    /// The most modules that are taken apart ([`QRPatch`]) in all places, each of which takes many
+    /// times as long as one that is only looked at.
+    pub const MAX_PATCHED_MODULES: usize = 1 << 18;
     /// The most modules that are looked at in all places where symbols may be. Images with
     /// many symbols need less than a tenth of it, those made to be slow would take more (.docs/design.md).
     pub const MAX_TRIED_MODULES: usize = 1 << 21;
@@ -413,11 +442,37 @@ impl QRLocator {
         Ok(places)
     }
 
+    /// Reads the symbols in an image, or one of them unless `all` are asked for: first in its pixels
+    /// as they are, and then, for what was not found or could not be read there, in `views` of it.
+    ///
+    /// `decode` reads a symbol from the colors of its modules, and `restore` one whose modules
+    /// have to be taken apart first.
+    pub(crate) fn read_symbols<T>(
+        raster: &Raster,
+        all: bool,
+        views: &[QRView],
+        decode: impl Fn(&Grid<RGB>, QRLocation) -> Result<T, Error>,
+        restore: impl Fn(&QRPatch, QRLocation) -> Result<T, Error>,
+    ) -> Result<Vec<T>, Error> {
+        let mut occupied = Vec::new();
+        let (mut readings, problem) = Self::read_pixels(raster, all, &mut occupied, decode)?;
+        if all || readings.is_empty() {
+            readings.extend(Self::read_views(raster, all, views, &mut occupied, restore)?);
+        }
+        if readings.is_empty() && !all { Err(problem) } else { Ok(readings) }
+    }
+
+    /// Reads symbols in the pixels as they are. If there is none, the error tells why.
+    ///
     /// Stop trying alternate thresholds, mirror images and covered corners
-    /// for finders that already yielded a symbol. Equal data elsewhere count.
-    pub(crate) fn read_symbols<T>(raster: &Raster, all: bool, decode: impl Fn(&Grid<RGB>, QRLocation) -> Result<T, Error>) -> Result<Vec<T>, Error> {
+    /// for finders that already yielded a symbol, which are added to `occupied`. Equal data elsewhere count.
+    fn read_pixels<T>(
+        raster: &Raster,
+        all: bool,
+        occupied: &mut Vec<QRFinder>,
+        decode: impl Fn(&Grid<RGB>, QRLocation) -> Result<T, Error>,
+    ) -> Result<(Vec<T>, Error), Error> {
         let mut readings = Vec::new();
-        let mut occupied: Vec<QRFinder> = Vec::new();
         let mut known: Vec<QRLocation> = Vec::new();
         let mut problem = Error::NotFound;
         let mut failed_warps = 0;
@@ -488,14 +543,88 @@ impl QRLocator {
                 if let Some(reading) = result {
                     readings.push(reading);
                     if !all {
-                        return Ok(readings);
+                        return Ok((readings, problem));
                     }
                     occupied.extend(triple);
                 }
             }
         }
-        if !all {
-            return Err(problem);
+        Ok((readings, problem))
+    }
+
+    /// Reads symbols that are seen in these views of the image. Their colors are taken from the
+    /// image itself. Finder patterns in `occupied` belong to symbols that were read, and those of
+    /// the symbols that are read here are added.
+    fn read_views<T>(
+        raster: &Raster,
+        all: bool,
+        views: &[QRView],
+        occupied: &mut Vec<QRFinder>,
+        restore: impl Fn(&QRPatch, QRLocation) -> Result<T, Error>,
+    ) -> Result<Vec<T>, Error> {
+        let mut readings = Vec::new();
+        if views.is_empty() {
+            return Ok(readings);
+        }
+        let mut looks = QRViews::new(raster.to_luma()?);
+        let mut known: Vec<QRLocation> = Vec::new();
+        let mut patched = 0;
+        let mut failures = 0;
+        for &view in views {
+            let Some(luma) = looks.look(view)? else {
+                continue;
+            };
+            let luma = Arc::new(luma);
+            let search = QRSearch { least: view.least_module(), step: Some(view.step()), ..QRSearch::new(Processor::shared()?, &luma)? };
+            let scale = view.scale();
+            for (threshold, inverted) in QRView::THRESHOLDS {
+                let mut locator = Self::with_search(luma.clone(), inverted, threshold, &search)?;
+                locator.finders.retain(|finder| !occupied.iter().any(|old| old.is_near(&finder.scaled(scale))));
+                let triples = locator.triples();
+                let locator = Arc::new(locator);
+                for triple in triples {
+                    let finders = triple.map(|finder| finder.scaled(scale));
+                    if finders.iter().any(|finder| occupied.iter().any(|old| old.is_near(finder))) {
+                        continue;
+                    }
+                    if failures == Self::MAX_FAILED_TRIPLES {
+                        return Ok(readings);
+                    }
+                    let mut last: Option<(QRLocation, QRPatch)> = None;
+                    let before = patched;
+                    for location in locator.clone().fit_both(triple) {
+                        let location = location?.scaled(scale);
+                        let retries = known.iter().filter(|other| location.is_within(other, 1.0)).count();
+                        if retries >= Self::MAX_RETRIES || known.iter().any(|other| location.is_near(other)) {
+                            continue;
+                        }
+                        known.push(location);
+                        patched += location.size * location.size;
+                        if patched > Self::MAX_PATCHED_MODULES {
+                            return Ok(readings);
+                        }
+                        let patch = match last.take() {
+                            Some((other, patch)) if location.mirrors(&other) => Ok(patch.transposed()),
+                            _ => QRPatch::new(raster, &location),
+                        };
+                        match patch.and_then(|patch| restore(&patch, location).inspect_err(|_| last = Some((location, patch)))) {
+                            Ok(reading) => {
+                                readings.push(reading);
+                                if !all {
+                                    return Ok(readings);
+                                }
+                                occupied.extend(finders);
+                                // What was read does not count.
+                                (failures, patched) = (0, before);
+                                break;
+                            }
+                            Err(e) if e.is_of_device() => return Err(e),
+                            Err(_) => {}
+                        }
+                    }
+                    failures += usize::from(patched > before);
+                }
+            }
         }
         Ok(readings)
     }
@@ -670,11 +799,12 @@ impl QRLocator {
     }
 
     fn search(&mut self, search: &QRSearch) -> Result<(), Error> {
-        let step = (self.luma.height() / Self::SCAN_LINES).max(1);
+        let step = search.step.unwrap_or((self.luma.height() / Self::SCAN_LINES).max(1));
         let mut crossed = self.scan(search, step, false)?;
         let mut found = Self::merge(&crossed);
-        self.left_out = step > 1;
-        if found.len() < 3 && step > 1 {
+        // A step that was asked for stays.
+        self.left_out = step > 1 && search.step.is_none();
+        if found.len() < 3 && self.left_out {
             crossed.extend(self.scan(search, step, true)?);
             // Stable: those of a row stay in their order.
             crossed.sort_by_key(|&(row, _)| row);
@@ -712,7 +842,7 @@ impl QRLocator {
                 Processor::count(lines.step)?,
                 u32::from(lines.others),
                 Processor::count(lines.first)?,
-                (Self::MIN_MODULE * 7.0) as u32 - 1,
+                (search.least * 7.0) as u32 - 1,
                 &search.dark,
                 &search.starts,
                 &search.found,

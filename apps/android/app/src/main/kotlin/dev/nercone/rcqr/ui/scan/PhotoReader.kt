@@ -180,8 +180,8 @@ class PhotoReader(
         /** An old device can read so many, too. */
         private const val FEWEST_PIXELS = 4_000_000L
 
-        /** Reading takes about 16 bytes per pixel. Half of the free memory is left to others. */
-        private const val BYTES_PER_PIXEL = 32
+        /** Reading takes up to 28 bytes per pixel. Half of the free memory is left to others. */
+        private const val BYTES_PER_PIXEL = 56
 
         /** How many pixels are read at once with so many bytes of free memory. */
         fun pixelLimit(freeMemory: Long): Long =

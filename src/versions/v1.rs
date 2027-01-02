@@ -4,7 +4,7 @@ use mibri::Buffer;
 use mibri::kernel::Int3;
 
 use crate::error::Error;
-use crate::helpers::{Grid, Processor, QRCode, QRErrorCorrection, QRLocation, QRLocator, QRSegment, RGB, Raster};
+use crate::helpers::{Grid, Light, LinearRGB, Processor, QRCode, QRErrorCorrection, QRLocation, QRLocator, QRPatch, QRSegment, QRView, RGB, Raster};
 use crate::kernels::RCQR1Kernels;
 use crate::versions::{RCQRBase, RCQRReading};
 
@@ -204,7 +204,7 @@ impl RCQR1References {
     pub fn with_noise(mut self, colors: &Grid<RGB>) -> Result<RCQR1References, Error> {
         let processor = Processor::shared()?;
         let out = processor.buffer::<i32>(colors.cells().len())?;
-        let kernel = RCQR1Kernels::noise(&processor.upload(colors.cells().as_flattened())?, &self.upload(processor)?, &out);
+        let kernel = RCQR1Kernels::noise(&processor.upload(colors.cells().as_flattened())?, &RCQR1::upload(processor, &self.colors)?, &out);
         processor.run(kernel, Processor::count(colors.cells().len())?)?;
         let mut distances = out.read()?;
         let place = distances.len() * Self::NOISE_PERCENTILE / 100;
@@ -214,10 +214,93 @@ impl RCQR1References {
         }
         Ok(self)
     }
+}
 
-    /// The composites and, last, the front, on the device.
-    fn upload(&self, processor: &Processor) -> Result<Buffer<Int3>, Error> {
-        processor.upload(&self.colors.map(|[red, green, blue]| Int3::new(red, green, blue)))
+/// The colors of a symbol in an image in which noise and blur hide them, in proportion to light,
+/// and in which directions how much noise there is.
+#[derive(Clone, Debug)]
+struct RCQR1Shades {
+    /// The composites by bit set, then the front.
+    colors: [LinearRGB; SETS + 1],
+    /// Takes differences of colors to those with the same noise in each direction.
+    whitening: [LinearRGB; 3],
+}
+
+impl RCQR1Shades {
+    /// The unit of [`Self::whitened`], of which the noise has so many.
+    const UNIT: f64 = 256.0;
+    /// The largest number there. The squares of differences still fit.
+    const MOST: f64 = 8191.0;
+    /// The squared distance, in units of the noise, at which a color counts as entirely different.
+    const LIMIT: f64 = 25.0;
+    /// The least noise, so that none at all is no exception.
+    const LEAST_NOISE: f64 = 1e-5;
+    /// Modules with the same color from which on that color is measured.
+    const MIN_MODULES: f64 = 8.0;
+    /// Farther from its color than this, in any channel, a module is damaged.
+    const DAMAGED: f64 = 1.0;
+
+    fn new(references: &RCQR1References) -> RCQR1Shades {
+        let light = |value: i32| Light::of_srgb(f64::from(value) / f64::from(SCALE)) / QRPatch::BRIGHT;
+        RCQR1Shades { colors: references.colors.map(|color| color.map(light)), whitening: [[0.0; 3]; 3] }
+    }
+
+    /// Measures both in the colors of the modules, by which color each of them most likely has, and how certain that is.
+    fn measure(&mut self, colors: &Grid<LinearRGB>, looks: &[(usize, f64)]) {
+        let mut sums = [[0.0; 4]; SETS + 1];
+        for (color, &(look, certainty)) in colors.cells().iter().zip(looks) {
+            for (sum, value) in sums[look].iter_mut().zip(color.iter().chain([&1.0])) {
+                *sum += certainty * value;
+            }
+        }
+        for (color, [red, green, blue, count]) in self.colors.iter_mut().zip(sums) {
+            if count > Self::MIN_MODULES {
+                *color = [red / count, green / count, blue / count];
+            }
+        }
+        let mut noise = [[0.0; 3]; 3];
+        let mut total = 0.0;
+        for (color, &(look, certainty)) in colors.cells().iter().zip(looks) {
+            let difference: LinearRGB = std::array::from_fn(|i| color[i] - self.colors[look][i]);
+            if difference.iter().any(|value| value.abs() > Self::DAMAGED) {
+                continue;
+            }
+            // Uncertain ones are those with much noise, so they count a little, too.
+            let weight = certainty.max(0.05);
+            for (row, a) in noise.iter_mut().zip(difference) {
+                for (sum, b) in row.iter_mut().zip(difference) {
+                    *sum += weight * a * b;
+                }
+            }
+            total += weight;
+        }
+        for (i, row) in noise.iter_mut().enumerate() {
+            row.iter_mut().for_each(|sum| *sum /= f64::max(total, 1.0));
+            row[i] += Self::LEAST_NOISE;
+        }
+        // The inverse of the Cholesky factor of the noise.
+        let mut factor = [[0.0; 3]; 3];
+        for i in 0..3 {
+            for j in 0..=i {
+                let rest = noise[i][j] - (0..j).map(|k| factor[i][k] * factor[j][k]).sum::<f64>();
+                factor[i][j] = if i == j { rest.max(Self::LEAST_NOISE * 1e-3).sqrt() } else { rest / factor[j][j] };
+            }
+        }
+        for column in 0..3 {
+            for i in 0..3 {
+                let unit = if i == column { 1.0 } else { 0.0 };
+                let rest: f64 = unit - (0..i).map(|k| factor[i][k] * self.whitening[k][column]).sum::<f64>();
+                self.whitening[i][column] = rest / factor[i][i];
+            }
+        }
+    }
+
+    /// A color in units in which the noise is the same in each direction.
+    fn whitened(&self, color: LinearRGB) -> Scaled {
+        self.whitening.map(|row| {
+            let value: f64 = row.iter().zip(color).map(|(a, b)| a * b).sum();
+            (value * Self::UNIT + 0.5).floor().clamp(-Self::MOST, Self::MOST) as i32
+        })
     }
 }
 
@@ -500,13 +583,25 @@ impl RCQR1 {
     ///
     /// If the image holds several, one of them is read.
     pub fn read(raster: &Raster) -> Result<RCQR1Reading, Error> {
-        QRLocator::read_symbols(raster, false, Self::read_at)?.pop().ok_or(Error::NotFound)
+        Self::read_in(raster, &QRView::ALL)
+    }
+
+    /// The same as [`Self::read`], but if the symbol cannot be read in the pixels as they are, it
+    /// is only looked for in these views. Fewer of them take less time.
+    pub fn read_in(raster: &Raster, views: &[QRView]) -> Result<RCQR1Reading, Error> {
+        QRLocator::read_symbols(raster, false, views, Self::read_at, Self::restore_at)?.pop().ok_or(Error::NotFound)
     }
 
     /// Reads distinct symbols in the image, including copies with the same data.
     /// An image without a readable symbol gives an empty vector.
     pub fn read_all(raster: &Raster) -> Result<Vec<RCQR1Reading>, Error> {
-        let mut readings = QRLocator::read_symbols(raster, true, Self::read_at)?;
+        Self::read_all_in(raster, &QRView::ALL)
+    }
+
+    /// The same as [`Self::read_all`], but symbols that cannot be read in the pixels as they are
+    /// are only looked for in these views. Fewer of them take less time.
+    pub fn read_all_in(raster: &Raster, views: &[QRView]) -> Result<Vec<RCQR1Reading>, Error> {
+        let mut readings = QRLocator::read_symbols(raster, true, views, Self::read_at, Self::restore_at)?;
         // Small differences in the estimated centers should not reorder a row.
         readings.sort_by(|a, b| a.position().1.total_cmp(&b.position().1));
         let mut rest = readings.as_mut_slice();
@@ -524,27 +619,111 @@ impl RCQR1 {
         Ok(RCQR1Reading { location: Some(location), ..Self::read_colors(colors)? })
     }
 
+    fn restore_at(patch: &QRPatch, location: QRLocation) -> Result<RCQR1Reading, Error> {
+        Ok(RCQR1Reading { location: Some(location), ..Self::read_patch(patch)? })
+    }
+
+    /// Reads a symbol whose modules have to be taken apart.
+    ///
+    /// What was learned from the modules that are known suffices for most. If the symbol shows
+    /// layers, the colors that they should have are known for all modules as soon as most of
+    /// their values are, and they are learned from again.
+    pub fn read_patch(patch: &QRPatch) -> Result<RCQR1Reading, Error> {
+        let colors = patch.colors();
+        let function = QRCode::function_modules(QRCode::version_of(colors.size())?)?;
+        let (front, light) = Self::contrast(&colors, &function);
+        let own = Grid::from_fn(colors.size(), |row, column| Self::like_front(colors[(row, column)], front, light));
+        let references = Self::calibrate(&colors, front, light);
+        let mut decided = None;
+        if let Some(references) = &references {
+            let (modules, confidence) = Self::reconcile(&colors, &references.clone().with_noise(&colors)?, &function, &own)?;
+            if let Some(reading) = Self::decoded(&modules, &confidence, &own, Some(references))? {
+                return Ok(reading);
+            }
+            decided = Some((references, modules, confidence));
+        }
+        if let Some(reading) = Self::decoded(&own, &Self::certainty(&colors, front, light), &own, None)? {
+            return Ok(reading);
+        }
+        let Some((references, modules, confidence)) = decided else {
+            return Err(Error::Uncorrectable);
+        };
+        let size = colors.size();
+        let mut shades = RCQR1Shades::new(references);
+        let looks = Self::looks(&modules, &confidence);
+        let known = Grid::from_fn(size, |row, column| {
+            let (look, certainty) = looks[row * size + column];
+            (shades.colors[look], certainty)
+        });
+        let seen = patch.colors_like(&known)?;
+        shades.measure(&seen, &looks);
+        let whitened: Vec<Scaled> = seen.cells().iter().map(|&color| shades.whitened(color)).collect();
+        let limit = (RCQR1Shades::LIMIT * RCQR1Shades::UNIT * RCQR1Shades::UNIT) as i32;
+        let (modules, confidence) = Self::decide(&whitened, &shades.colors.map(|color| shades.whitened(color)), limit, &function, &own)?;
+        Self::decoded(&modules, &confidence, &own, Some(references))?.ok_or(Error::Uncorrectable)
+    }
+
+    /// The symbol with these modules; `None` if it cannot be corrected.
+    fn decoded(modules: &Grid<bool>, confidence: &Grid<u8>, own: &Grid<bool>, references: Option<&RCQR1References>) -> Result<Option<RCQR1Reading>, Error> {
+        match QRCode::decode_with_confidence(modules, confidence) {
+            Ok(code) => Ok(Some(RCQR1Reading { restored: Self::differences(own, code.modules()), code, references: references.cloned(), location: None })),
+            Err(e) if e.is_of_device() => Err(e),
+            Err(_) => Ok(None),
+        }
+    }
+
+    /// Which of the references each module has if these are the values of all, and how certain that is, from 0 to 1.
+    fn looks(modules: &Grid<bool>, confidence: &Grid<u8>) -> Vec<(usize, f64)> {
+        let size = modules.size();
+        let look = |place: (usize, usize)| {
+            if modules[place] {
+                return (SETS, confidence[place]);
+            }
+            let partners = Self::partners(size, place.0, place.1);
+            let set = partners.iter().enumerate().map(|(layer, &partner)| usize::from(modules[partner]) << layer).sum();
+            (set, partners.iter().fold(confidence[place], |least, &partner| least.min(confidence[partner])))
+        };
+        (0..size * size)
+            .map(|i| {
+                let (look, certainty) = look((i / size, i % size));
+                (look, f64::from(certainty) / f64::from(QRCode::MAX_CONFIDENCE))
+            })
+            .collect()
+    }
+
+    /// How certain the value of each module is by its own color: not at all in the middle between
+    /// the front and the usual light module, and entirely where it is like one of them.
+    fn certainty(colors: &Grid<RGB>, front: RGB, light: RGB) -> Grid<u8> {
+        let (front, light) = (i32::from(Raster::luma(front)), i32::from(Raster::luma(light)));
+        let most = (front - light).abs().max(1);
+        let limit = i32::from(QRCode::MAX_CONFIDENCE);
+        Grid::from_fn(colors.size(), |row, column| {
+            let beyond = (2 * i32::from(Raster::luma(colors[(row, column)])) - front - light).abs();
+            (beyond * limit / most).min(limit) as u8
+        })
+    }
+
+    /// The usual colors of dark and of light modules, by those whose value is known.
+    fn contrast(colors: &Grid<RGB>, function: &Grid<Option<bool>>) -> (RGB, RGB) {
+        let of = |value: bool| -> Vec<RGB> {
+            function.cells().iter().zip(colors.cells()).filter(|(known, _)| **known == Some(value)).map(|(_, &color)| color).collect()
+        };
+        (Self::median(&of(true)), Self::median(&of(false)))
+    }
+
     /// Reads a symbol from the color of each module, without the quiet zone.
     ///
     /// If the layers cannot be used, the symbol is read as an ordinary QR
     /// code from its front alone.
     pub fn read_colors(colors: &Grid<RGB>) -> Result<RCQR1Reading, Error> {
         let function = QRCode::function_modules(QRCode::version_of(colors.size())?)?;
-        let of = |value: bool| -> Vec<RGB> {
-            function.cells().iter().zip(colors.cells()).filter(|(known, _)| **known == Some(value)).map(|(_, &color)| color).collect()
-        };
-        let front = Self::median(&of(true));
-        let light = Self::median(&of(false));
+        let (front, light) = Self::contrast(colors, &function);
         let own = Grid::from_fn(colors.size(), |row, column| Self::like_front(colors[(row, column)], front, light));
         if let Some(references) = Self::calibrate(colors, front, light) {
             let noisy = references.clone().with_noise(colors)?;
             let (modules, confidence) = Self::reconcile(colors, &noisy, &function, &own)?;
-            match QRCode::decode_with_confidence(&modules, &confidence) {
-                Ok(code) => {
-                    return Ok(RCQR1Reading { restored: Self::differences(&own, code.modules()), code, references: Some(references), location: None });
-                }
-                Err(e) if e.is_of_device() => return Err(e),
-                Err(_) => {}
+            if let Some(reading) = Self::decoded(&modules, &confidence, &own, Some(&references))? {
+                return Ok(reading);
             }
         }
         let code = QRCode::decode(&own)?;
@@ -629,6 +808,11 @@ impl RCQR1 {
         references.distinct().then_some(references)
     }
 
+    /// Colors on the device.
+    fn upload(processor: &Processor, colors: &[Scaled]) -> Result<Buffer<Int3>, Error> {
+        processor.upload(&colors.iter().map(|&[red, green, blue]| Int3::new(red, green, blue)).collect::<Vec<Int3>>())
+    }
+
     /// The most likely value of every module and how certain it is.
     ///
     /// A module and its partners show each other's values, so they are
@@ -645,19 +829,31 @@ impl RCQR1 {
         function: &Grid<Option<bool>>,
         own: &Grid<bool>,
     ) -> Result<(Grid<bool>, Grid<u8>), Error> {
-        let size = colors.size();
-        assert!(function.size() == size && own.size() == size);
-        let known: Vec<u8> = function.cells().iter().map(|known| known.map_or(RCQR1Kernels::UNDECIDED, u8::from)).collect();
+        assert!(function.size() == colors.size() && own.size() == colors.size());
         // Squared distances of colors in eighths, and the limits that follow from
         // them, are below 2^28; four of them still fit.
-        let limit = i32::try_from(references.limit).unwrap_or(1 << 28);
+        let limit = i32::try_from(references.limit).unwrap_or(1 << 28).min(1 << 28);
+        let scaled: Vec<Scaled> = colors.cells().iter().map(|color| color.map(|value| i32::from(value) * SCALE)).collect();
+        Self::decide(&scaled, &references.colors, limit, function, own)
+    }
+
+    /// [`Self::reconcile`] for colors in any unit, in whose square `limit` is: at most 2^28.
+    fn decide(
+        colors: &[Scaled],
+        references: &[Scaled; SETS + 1],
+        limit: i32,
+        function: &Grid<Option<bool>>,
+        own: &Grid<bool>,
+    ) -> Result<(Grid<bool>, Grid<u8>), Error> {
+        let size = function.size();
+        let known: Vec<u8> = function.cells().iter().map(|known| known.map_or(RCQR1Kernels::UNDECIDED, u8::from)).collect();
         let processor = Processor::shared()?;
         let values = processor.buffer::<u8>(size * size)?;
         let confidence = processor.buffer::<u8>(size * size)?;
         let kernel = RCQR1Kernels::reconcile(
-            &processor.upload(colors.cells().as_flattened())?,
-            &references.upload(processor)?,
-            limit.min(1 << 28),
+            &Self::upload(processor, colors)?,
+            &Self::upload(processor, references)?,
+            limit,
             &processor.upload(&known)?,
             Processor::count(size)?,
             &values,
@@ -688,6 +884,14 @@ impl RCQRBase for RCQR1 {
 
     fn read_all(raster: &Raster) -> Result<Vec<RCQR1Reading>, Error> {
         RCQR1::read_all(raster)
+    }
+
+    fn read_in(raster: &Raster, views: &[QRView]) -> Result<RCQR1Reading, Error> {
+        RCQR1::read_in(raster, views)
+    }
+
+    fn read_all_in(raster: &Raster, views: &[QRView]) -> Result<Vec<RCQR1Reading>, Error> {
+        RCQR1::read_all_in(raster, views)
     }
 
     fn read_colors(colors: &Grid<RGB>) -> Result<RCQR1Reading, Error> {

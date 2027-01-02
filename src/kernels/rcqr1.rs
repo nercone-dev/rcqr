@@ -35,7 +35,7 @@ impl RCQR1Kernels {
     }
 
     #[function]
-    fn color(colors: &[u8], module: u32) -> Int3 {
+    fn eighths(colors: &[u8], module: u32) -> Int3 {
         Vector3::of(colors[module * 3] as i32, colors[module * 3 + 1] as i32, colors[module * 3 + 2] as i32) * 8
     }
 
@@ -43,7 +43,7 @@ impl RCQR1Kernels {
     #[kernel]
     pub fn noise(colors: &[u8], references: &[Int3], out: &mut [i32]) {
         let i = Grid::id().x;
-        let color = RCQR1Kernels::color(colors, i);
+        let color = RCQR1Kernels::eighths(colors, i);
         let mut least = 0x7FFF_FFFFi32;
         for r in 0..9u32 {
             least = least.min(RCQR1Kernels::distance(color, references[r]));
@@ -55,10 +55,11 @@ impl RCQR1Kernels {
     ///
     /// Each invocation decides a module of the first quarter of the symbol
     /// together with those at the mirrored places, since they show each
-    /// other's values. `function` has 0 or 1 for modules whose value is
+    /// other's values. `colors` and `references` may have any unit, but `limit`
+    /// has to be in its square. `function` has 0 or 1 for modules whose value is
     /// known, and 2 for the others.
     #[kernel]
-    pub fn reconcile(colors: &[u8], references: &[Int3], limit: i32, function: &[u8], size: u32, values: &mut [u8], confidence: &mut [u8]) {
+    pub fn reconcile(colors: &[Int3], references: &[Int3], limit: i32, function: &[u8], size: u32, values: &mut [u8], confidence: &mut [u8]) {
         let id = Grid::id();
         let (row, column) = (id.y, id.x);
         let (up, left) = (size - 1 - row, size - 1 - column);
@@ -84,7 +85,7 @@ impl RCQR1Kernels {
         #[unroll]
         for member in 0..4u32 {
             let place = places[member];
-            let color = RCQR1Kernels::color(colors, place);
+            let color = colors[place];
             #[unroll]
             for r in 0..9u32 {
                 costs[member * 9 + r] = RCQR1Kernels::distance(color, references[r]).min(limit);
@@ -156,7 +157,7 @@ impl RCQR1Kernels {
         let distances = device.buffer::<i32>(1)?;
         device.run(Self::colors(&bytes, 1, &bytes, &out), [1, 1])?;
         device.run(Self::noise(&bytes, &references, &distances), 1)?;
-        let reconcile = Self::reconcile(&bytes, &references, 1, &bytes, 1, &out, &confidence);
+        let reconcile = Self::reconcile(&references, &references, 1, &bytes, 1, &out, &confidence);
         device.run(reconcile, [1, 1])?;
         Ok(())
     }
