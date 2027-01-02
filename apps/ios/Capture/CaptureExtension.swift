@@ -17,7 +17,6 @@ struct CaptureView: View {
     let session: LockedCameraCaptureSession
     @State private var scanner: Scanner = Scanner()
     @State private var isOpening: Bool = false
-    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         LiveView(scanner: scanner, isLate: false, open: open)
@@ -33,7 +32,9 @@ struct CaptureView: View {
                     .background(.background)
                 }
             }
-            .onChange(of: phase, initial: true) { phase == .active ? scanner.start() : scanner.stop() }
+            // `scenePhase` is always `background` in a capture extension. It is active as long as it is shown.
+            .onAppear { scanner.start() }
+            .onDisappear { scanner.stop() }
     }
 
     private func open(_ chosen: CodesInSight.Code.ID?) {

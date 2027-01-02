@@ -56,6 +56,7 @@ Camera Control, the Action button, Control Center and the Lock Screen can open t
 - Of several windows (iPad), the one that is used shows the camera and what the extension read.
 - If the camera is asked for while the palette editor is open, it waits until that is closed, as changes would be lost.
 - Both extensions need the library and the texts of the application only as far as they use them. The target `RustLibrary` builds the library once for the application and the capture extension.
+- The camera starts when the view of the capture extension appears. `scenePhase` is always `background` there ([as others found, too](https://github.com/JuniperPhoton/LockedCameraCaptureExtensionDemo)), and waiting for `active` left the screen black.
 - This cannot be tried in a simulator, which has neither a camera nor the button.
 
 ## Testing and releasing
