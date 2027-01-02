@@ -1,7 +1,8 @@
 use std::sync::OnceLock;
 
-use mibri::kernel::{Element, Float};
-use mibri::{BackendKind, Buffer, Commands, Device, DeviceOptions, Dispatch, Invocation};
+use mibri::ir::Scalar;
+use mibri::kernel::{Float, KernelType};
+use mibri::{BackendKind, Buffer, Device, DeviceOptions, Invocation, Size};
 
 use crate::error::Error;
 
@@ -21,10 +22,10 @@ pub struct Processor {
 
 impl Processor {
     /// The environment variable with the name of the backend to use.
-    pub const VARIABLE: &'static str = "MIBRI_BACKEND";
-    /// The threads that [`Self::options`] asks for at most. More hardly read an
-    /// image sooner, but take more of the processor's time (.docs/design.md).
-    pub const MAX_THREADS: usize = 2;
+    pub const VARIABLE: &'static str = Device::BACKEND;
+    /// The threads that [`Self::options`] asks for at most. More read an
+    /// image a little sooner, but take far more of the processor's time (.docs/design.md).
+    pub const MAX_THREADS: usize = 1;
 
     /// Uses an open device. With other options than [`Self::options`], it
     /// has to compile or interpret the kernels of this crate.
@@ -35,14 +36,13 @@ impl Processor {
     /// The options for a device that has the kernels of this crate, with at
     /// most [`Self::MAX_THREADS`] threads if it is the processor.
     pub fn options() -> DeviceOptions {
-        DeviceOptions { precompiled: vec![&KERNELS], threads: Some(DeviceOptions::usual_threads().min(Self::MAX_THREADS)), ..DeviceOptions::default() }
+        let cores = std::thread::available_parallelism().map_or(1, usize::from);
+        DeviceOptions { precompiled: vec![&KERNELS], threads: Some(cores.min(Self::MAX_THREADS)), ..DeviceOptions::default() }
     }
 
     /// Opens the first device of a backend.
     pub fn open(backend: BackendKind) -> Result<Processor, Error> {
-        let devices = Device::list_of(backend);
-        let info = devices.first().ok_or(Error::Device)?;
-        Ok(Self::new(Device::open(info, Self::options())?))
+        Ok(Self::new(Device::with_backend(backend, Self::options())?))
     }
 
     /// The one that the library uses. It is opened when it is first needed.
@@ -51,7 +51,10 @@ impl Processor {
             return Ok(processor);
         }
         let backend = match std::env::var(Self::VARIABLE) {
-            Ok(name) if !name.is_empty() => BackendKind::from_name(&name).ok_or(Error::Backend)?,
+            Ok(name) if !name.is_empty() => {
+                let name = name.to_lowercase();
+                BackendKind::ALL.into_iter().find(|kind| kind.name() == name).ok_or(Error::Backend)?
+            }
             _ => BackendKind::CPU,
         };
         let processor = Self::open(backend)?;
@@ -75,12 +78,12 @@ impl Processor {
     }
 
     /// Memory of the device for `length` elements.
-    pub fn buffer<T: Element>(&self, length: usize) -> Result<Buffer<T>, Error> {
+    pub fn buffer<T: KernelType>(&self, length: usize) -> Result<Buffer<T>, Error> {
         Ok(self.device.buffer(length)?)
     }
 
     /// Memory of the device with a copy of `data`.
-    pub fn upload<T: Element>(&self, data: &[T]) -> Result<Buffer<T>, Error> {
+    pub fn upload<T: KernelType>(&self, data: &[T]) -> Result<Buffer<T>, Error> {
         Ok(self.device.buffer_from(data)?)
     }
 
@@ -92,11 +95,11 @@ impl Processor {
 
     /// The numbers with a fraction in a buffer.
     pub fn read_reals<T: Float>(buffer: &Buffer<T>) -> Result<Vec<f64>, Error> {
-        if size_of::<T>() == size_of::<f64>() {
-            return Ok(buffer.cast::<f64>()?.read()?);
-        }
-        let values = buffer.cast::<f32>()?.read()?;
-        Ok(values.into_iter().map(f64::from).collect())
+        let number = |value: T| match T::SCALAR {
+            Scalar::F32 => f64::from(f32::from_bits(value.to_bits() as u32)),
+            _ => f64::from_bits(value.to_bits()),
+        };
+        Ok(buffer.read()?.into_iter().map(number).collect())
     }
 
     /// The size of something on the device, which counts with 32 bits.
@@ -104,13 +107,8 @@ impl Processor {
         u32::try_from(value).map_err(|_| Error::ImageTooLarge)
     }
 
-    /// An empty list of work for the device.
-    pub fn commands(&self) -> Commands {
-        self.device.commands()
-    }
-
     /// Runs one kernel.
-    pub fn run(&self, kernel: Invocation, size: impl Into<Dispatch>) -> Result<(), Error> {
+    pub fn run(&self, kernel: Invocation, size: impl Into<Size>) -> Result<(), Error> {
         self.device.run(kernel, size)?;
         Ok(())
     }

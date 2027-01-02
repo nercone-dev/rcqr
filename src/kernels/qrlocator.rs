@@ -1,4 +1,3 @@
-use mibri::algorithm::RunLength;
 use mibri::prelude::*;
 use mibri::{Device, Result};
 
@@ -16,33 +15,43 @@ impl QRLocatorKernels {
     /// What [`Self::pixels`] gives for a point without a pixel.
     pub const OUTSIDE: u32 = u32::MAX;
     /// The pixels that are searched for finder patterns at once, if a line has no more.
-    pub const BAND: usize = 1 << 20;
-    /// The largest number by which [`Self::proportions`] multiplies a length.
+    pub const BAND: usize = 1 << 17;
+    /// The pixels of a line that [`Self::crossings`] looks at together.
+    const CHANGES: u32 = 16;
+    /// How far a run may be from the length it should have, in modules.
+    pub const SLACK: f64 = 0.6;
+    /// The largest number by which [`Self::crossings`] multiplies a length.
     pub const MOST_SHARES: usize = 35;
 
     /// A number that is known when the kernel is compiled.
     fn real<T: Float>(value: f64) -> Expr<T> {
-        T::from_f64(value).constant()
+        Expr::new(T::from_f64(value))
+    }
+
+    /// The number of parts of this length that hold `size` elements.
+    #[function]
+    fn parts(size: u32, length: u32) -> u32 {
+        (size + length - 1) / length
     }
 
     // Tiles
 
     /// The least and the largest luma of every `step`th pixel of each tile.
-    #[kernel(workgroup = 1)]
+    #[kernel]
     pub fn tile_ranges(luma: &[u8], width: u32, height: u32, tile: u32, step: u32, out: &mut [UInt2]) {
-        let id = Global::id();
+        let id = Grid::id();
         let (left, top) = (id.x * tile, id.y * tile);
         let (right, bottom) = ((left + tile).min(width), (top + tile).min(height));
         let mut low = 255u32;
         let mut high = 0u32;
-        for y in (top.div_ceil(step) * step..bottom).step_by(step) {
-            for x in (left.div_ceil(step) * step..right).step_by(step) {
-                let value = luma[y * width + x] as u32;
+        for row in QRLocatorKernels::parts(top, step)..QRLocatorKernels::parts(bottom, step) {
+            for column in QRLocatorKernels::parts(left, step)..QRLocatorKernels::parts(right, step) {
+                let value = luma[row * step * width + column * step] as u32;
                 low = low.min(value);
                 high = high.max(value);
             }
         }
-        out[id.y * Global::size().x + id.x] = uint2(low, high);
+        out[id.y * Grid::size().x + id.x] = Vector2::of(low, high);
     }
 
     /// The limit of each tile, by the brightness in it and in those around it.
@@ -52,7 +61,7 @@ impl QRLocatorKernels {
     /// below `contrast` have no dark pixels.
     #[kernel]
     pub fn tile_limits(ranges: &[UInt2], ways: &[i32], contrast: u32, inverted: u32, out: &mut [i32]) {
-        let (id, tiles) = (Global::id(), Global::size());
+        let (id, tiles) = (Grid::id(), Grid::size());
         let mut low = 255u32;
         let mut high = 0u32;
         for row in id.y.max(1) - 1..(id.y + 2).min(tiles.y) {
@@ -84,59 +93,154 @@ impl QRLocatorKernels {
         // With a step of 1 there are no others.
         let each = (step - 1).max(1);
         let place = line % each;
-        let between = line / each * step + place + if place >= middle { 1 } else { 0 };
+        let between = line / each * step + place + if place >= middle { 1u32 } else { 0 };
         if others == 1 { between } else { middle + line * step }
     }
 
-    /// Whether each pixel of the lines from `first` on is dark ([`Self::row_of`]
-    /// tells their rows): one tile of a line at once.
-    ///
-    /// Bit 0 is set for a dark pixel. Bit 1 differs between a line and the
-    /// next, so that a run of equal values ends with its line.
-    #[kernel(workgroup = 1)]
-    pub fn darken(luma: &[u8], limits: &[i32], width: u32, tile: u32, #[constant] inverted: bool, step: u32, others: u32, first: u32, out: &mut [u8]) {
-        let id = Global::id();
-        let y = QRLocatorKernels::row_of(first + id.y, step, others);
-        let limit = limits[y / tile * Global::size().x + id.x];
-        let (from, to) = (y * width, id.y * width);
-        // Bytes are enough for all that is done for each pixel. A limit beyond them has none dark.
-        let bound = limit.clamp(0, 255) as u8;
-        let light = (id.y & 1) << 1;
-        let dark = if limit == bound as i32 { light | 1 } else { light } as u8;
-        let light = light as u8;
-        let left = id.x * tile;
-        for x in left..(left + tile).min(width) {
-            let value = luma[from + x];
-            let is_dark = if inverted { value >= bound } else { value <= bound };
-            out[to + x] = is_dark.select(dark, light);
-        }
+    /// The elements for each line in the memory of [`Self::crossings`]: its pixels with one
+    /// before and one after them, in whole groups.
+    pub const fn line_length(width: usize) -> usize {
+        (width / Self::CHANGES as usize + 2) * Self::CHANGES as usize
     }
 
-    /// Whether each run and the four after it can have the proportions
-    /// 1:1:3:1:1 of a finder pattern, in lines of `width` pixels (0 or 1).
-    /// The first of them has to be dark.
+    /// The most finder patterns that can begin in a line.
+    pub const fn line_room(width: usize) -> usize {
+        width / 2 + 1
+    }
+
+    /// Looks for runs of dark and light pixels with the proportions 1:1:3:1:1 of a finder
+    /// pattern in the lines from `first` on ([`Self::row_of`] tells their rows).
     ///
-    /// `starts` has the first pixel of each run, and `values` what its pixels
-    /// are ([`Self::darken`]). The ends of runs are up to half a pixel from the
-    /// edges between dark and light. So this is 0 where the runs are less than
-    /// `least` pixels long together, or have lengths that would not fit if each
-    /// were one more or less.
+    /// Each line gets [`Self::line_room`] groups of six numbers in `found`: where the five
+    /// runs begin in the line, and where the last one ends. `counts` has how many of them
+    /// there are. `dark` and `starts` are memory with [`Self::line_length`] elements for
+    /// each line.
+    ///
+    /// The ends of runs are up to half a pixel from the edges between dark and light. So
+    /// the runs are left out where they are less than `least` pixels long together, or have
+    /// lengths that would not fit if each were one more or less, and then where the edges,
+    /// by the brightness beside them, are clearly in other places.
     #[kernel]
-    pub fn proportions(width: u32, least: u32, starts: &[u32], values: &[u8], out: &mut [u8]) {
-        let i = Global::id().x;
-        let (begin, b, c) = (starts[i], starts[i + 1], starts[i + 2]);
-        let (d, last, end) = (starts[i + 3], starts[i + 4], starts[i + 5]);
-        let line_end = (begin / width + 1) * width;
-        // The last run of all ends with its line.
-        let end = if i + 5 < starts.len() { end } else { line_end };
+    pub fn crossings(
+        luma: &[u8],
+        limits: &[i32],
+        width: u32,
+        tile: u32,
+        #[constant] inverted: bool,
+        step: u32,
+        others: u32,
+        first: u32,
+        least: u32,
+        dark: &mut [u8],
+        starts: &mut [u32],
+        found: &mut [u32],
+        counts: &mut [u32],
+    ) {
+        let line = Grid::id().x;
+        let y = QRLocatorKernels::row_of(first + line, step, others);
+        let from = y * width;
+        let changes = QRLocatorKernels::CHANGES;
+        let groups = width / changes + 1;
+        let to = line * ((groups + 1) * changes);
+        let pixels = to + 1;
+        let tiles = QRLocatorKernels::parts(width, tile);
+        for column in 0..tiles {
+            let limit = limits[y / tile * tiles + column];
+            // Bytes are enough for all that is done for each pixel. A limit beyond them has none dark.
+            let bound = limit.clamp(0, 255) as u8;
+            let some = (limit == bound as i32).select(1u8, 0u8);
+            let left = column * tile;
+            for x in left..(left + tile).min(width) {
+                let value = luma[from + x];
+                let is_dark = if inverted { value >= bound } else { value <= bound };
+                dark[pixels + x] = is_dark.select(some, 0u8);
+            }
+        }
+        // No run ends before the first pixel, and the last one does after the last pixel.
+        dark[to] = dark[pixels];
+        let end = dark[pixels + width - 1] ^ 1;
+        for x in width..groups * changes {
+            dark[pixels + x] = end;
+        }
+
+        // Where each run begins, and the end of the last one. Each place is written, and the
+        // next one over it unless a run begins there: nothing depends on what the pixels are.
+        starts[to] = 0;
+        let mut ends = 1u32;
+        for group in 0..groups {
+            let start = group * changes;
+            // Most groups have no change, which is seen sooner for all of their pixels at once.
+            let mut any = 0u8;
+            #[unroll]
+            for i in 0..changes {
+                any |= dark[pixels + start + i] ^ dark[to + start + i];
+            }
+            if any != 0 {
+                #[unroll]
+                for i in 0..changes {
+                    starts[to + ends] = start + i;
+                    ends += (dark[pixels + start + i] ^ dark[to + start + i]) as u32;
+                }
+            }
+        }
+
+        // Every other run is dark, and the first of five has to be.
+        let base = to + (dark[pixels] ^ 1) as u32;
+        let windows = (ends.max(4) - 4 - (base - to).min(ends.max(4) - 4)) / 2;
+        let shares = QRLocatorKernels::MOST_SHARES as u32;
         // A module is a seventh of the total, and may differ by 3/5 of itself: so a side has 2 to 8
         // shares of 35, and the middle, for which twice as much is allowed, 9 to 21.
-        let total = end - begin;
-        let shares = QRLocatorKernels::MOST_SHARES as u32;
-        let has = |length: Expr<u32>, least: u32, most: u32| (shares * (length + 1) >= least * (total - 1)) & (shares * (length - 1) <= most * (total + 1));
-        let fits =
-            has(b - begin, 2, 8) & has(c - b, 2, 8) & has(d - c, 9, 21) & has(last - d, 2, 8) & has(end - last, 2, 8) & (total >= least) & (last < line_end);
-        out[i] = values[i] & if fits { 1 } else { 0 };
+        // The shortest and the longest side stand for all four.
+        let fits_in = |least_length: Expr<u32>, most_length: Expr<u32>, total: Expr<u32>, least: u32, most: u32| {
+            (shares * (least_length + 1)).ge(least * (total - 1)) & (shares * (most_length - 1)).le(most * (total + 1))
+        };
+        let fits = pixels;
+        for window in 0..windows {
+            let i = base + window * 2;
+            let (a, b, c, d, e, end) = (starts[i], starts[i + 1], starts[i + 2], starts[i + 3], starts[i + 4], starts[i + 5]);
+            let total = end - a;
+            let middle = d - c;
+            let (shortest, longest) = ((b - a).min(c - b).min((e - d).min(end - e)), (b - a).max(c - b).max((e - d).max(end - e)));
+            let fit = total.ge(least) & fits_in(middle, middle, total, 9, 21) & fits_in(shortest, longest, total, 2, 8);
+            dark[fits + window] = fit.select(1u8, 0u8);
+        }
+        // Each group of numbers begins as the place of its runs in `starts`, written like those.
+        let room = line * (width / 2 + 1);
+        let mut count = 0u32;
+        for window in 0..windows {
+            found[(room + count) * 6] = base + window * 2;
+            count += dark[fits + window] as u32;
+        }
+
+        // The edges between pixels tell more. Numbers of 32 bits are not exact, so this has some
+        // room, and whoever takes the results compares them once more.
+        let limits_from = y / tile * tiles;
+        let edge = |x: Expr<u32>| -> Expr<f32> {
+            let (before, after) = (luma[from + x - 1] as i32, luma[from + x] as i32);
+            let way = (limits[limits_from + x / tile] - before) as f32 / (after - before) as f32;
+            let way = before.eq(after).select(0.5f32, way.clamp(0.0, 1.0));
+            (x.eq(0) | x.ge(width)).select(0.0f32, way - 0.5)
+        };
+        let mut kept = 0u32;
+        for number in 0..count {
+            let runs = found[(room + number) * 6];
+            let (a, b, c, d, e, end) = (starts[runs], starts[runs + 1], starts[runs + 2], starts[runs + 3], starts[runs + 4], starts[runs + 5]);
+            let (from_a, from_b, from_c, from_d, from_e, from_end) = (edge(a), edge(b), edge(c), edge(d), edge(e), edge(end));
+            let module = ((end - a) as f32 + (from_end - from_a)) / 7.0;
+            let slack = module * (QRLocatorKernels::SLACK as f32 + 0.001) + 0.01;
+            let side = |from: Expr<u32>, to: Expr<u32>, change: Expr<f32>| ((to - from) as f32 + change - module).abs().lt(slack);
+            let middle = ((d - c) as f32 + (from_d - from_c) - module * 3.0).abs().lt(slack * 2.0);
+            let fit = side(a, b, from_b - from_a) & side(b, c, from_c - from_b) & middle & side(d, e, from_e - from_d) & side(e, end, from_end - from_e);
+            let place = (room + kept) * 6;
+            found[place] = a;
+            found[place + 1] = b;
+            found[place + 2] = c;
+            found[place + 3] = d;
+            found[place + 4] = e;
+            found[place + 5] = end;
+            kept += fit.select(1u32, 0u32);
+        }
+        counts[line] = kept;
     }
 
     // Places
@@ -145,10 +249,9 @@ impl QRLocatorKernels {
     #[function]
     fn apply<T: Float>(maps: &[T], map: u32, x: T, y: T) -> (T, T, T) {
         let m = map * 9;
-        let (px, py, w) = Language::precise(|| {
-            let w = maps[m + 6] * x + maps[m + 7] * y + maps[m + 8];
-            ((maps[m] * x + maps[m + 1] * y + maps[m + 2]) / w, (maps[m + 3] * x + maps[m + 4] * y + maps[m + 5]) / w, w)
-        });
+        let w = maps[m + 6] * x + maps[m + 7] * y + maps[m + 8];
+        let px = (maps[m] * x + maps[m + 1] * y + maps[m + 2]) / w;
+        let py = (maps[m + 3] * x + maps[m + 4] * y + maps[m + 5]) / w;
         let zero = QRLocatorKernels::real::<T>(0.0);
         // Not a number is no number at least as large.
         let finite = w.abs() >= QRLocatorKernels::real::<T>(1e-12);
@@ -171,13 +274,11 @@ impl QRLocatorKernels {
         let (left, right, dx) = QRLocatorKernels::between::<T>(x, width);
         let (top, bottom, dy) = QRLocatorKernels::between::<T>(y, height);
         let (top, bottom) = (top * width, bottom * width);
-        Language::precise(|| {
-            let a = luma[top + left] as T;
-            let above = a + (luma[top + right] as T - a) * dx;
-            let b = luma[bottom + left] as T;
-            let below = b + (luma[bottom + right] as T - b) * dx;
-            above + (below - above) * dy
-        })
+        let a = luma[top + left] as T;
+        let above = a + (luma[top + right] as T - a) * dx;
+        let b = luma[bottom + left] as T;
+        let below = b + (luma[bottom + right] as T - b) * dx;
+        above + (below - above) * dy
     }
 
     /// The brightness at a place, and whether it is dark. Outside the image nothing is.
@@ -186,7 +287,7 @@ impl QRLocatorKernels {
         let zero = QRLocatorKernels::real::<T>(0.0);
         let inside = x >= zero && y >= zero && x < width as T && y < height as T;
         let (column, row) = (x as u32 / tile, y as u32 / tile);
-        let limit = limits[row * width.div_ceil(tile) + column] as T;
+        let limit = limits[row * QRLocatorKernels::parts(width, tile) + column] as T;
         let value = QRLocatorKernels::brightness::<T>(luma, width, height, x, y);
         let dark = if inverted == 1 { value >= limit } else { value <= limit };
         (value, inside && dark)
@@ -195,7 +296,7 @@ impl QRLocatorKernels {
     /// How many `places` around each of `centers` are as dark as they
     /// should be (1 in `expected`), through the map of the same number or
     /// the only one. The count is not exact where fewer than `least` are.
-    #[kernel(workgroup = 1)]
+    #[kernel]
     pub fn agreeing<T: Float>(
         luma: &[u8],
         limits: &[i32],
@@ -210,7 +311,7 @@ impl QRLocatorKernels {
         least: u32,
         out: &mut [u32],
     ) {
-        let i = Global::id().x;
+        let i = Grid::id().x;
         let map = if maps.len() == 9 { 0 } else { i };
         let (x, y) = (centers[i * 2], centers[i * 2 + 1]);
         let total = expected.len();
@@ -236,7 +337,7 @@ impl QRLocatorKernels {
     /// Whether each place is dark through `map` (0 or 1; 2 for one at infinity).
     #[kernel]
     pub fn darks<T: Float>(luma: &[u8], limits: &[i32], width: u32, height: u32, tile: u32, inverted: u32, map: &[T], places: &[T], out: &mut [u8]) {
-        let i = Global::id().x;
+        let i = Grid::id().x;
         let (x, y, w) = QRLocatorKernels::apply::<T>(map, 0, places[i * 2], places[i * 2 + 1]);
         let (_, dark) = QRLocatorKernels::look::<T>(luma, limits, width, height, tile, inverted, x, y);
         let dark = if dark { 1u32 } else { 0u32 };
@@ -245,15 +346,15 @@ impl QRLocatorKernels {
 
     /// Through each map, the brightness at each place times its number in
     /// `signs`, added up; not a number if a place is at infinity.
-    #[kernel(workgroup = 1)]
+    #[kernel]
     pub fn contrasts<T: Float>(luma: &[u8], width: u32, height: u32, maps: &[T], places: &[T], signs: &[T], out: &mut [T]) {
-        let i = Global::id().x;
+        let i = Grid::id().x;
         let mut total = QRLocatorKernels::real::<T>(0.0);
         for place in 0..signs.len() {
             let (x, y, w) = QRLocatorKernels::apply::<T>(maps, i, places[place * 2], places[place * 2 + 1]);
             let value = QRLocatorKernels::brightness::<T>(luma, width, height, x, y);
             let value = if w == QRLocatorKernels::real::<T>(0.0) { QRLocatorKernels::real::<T>(f64::NAN) } else { value };
-            total = Language::precise(|| total + signs[place] * value);
+            total = total + signs[place] * value;
         }
         out[i] = total;
     }
@@ -262,7 +363,7 @@ impl QRLocatorKernels {
     /// quarter of a symbol of `size` modules are as dark as the center of
     /// their module. Every `step`th module is looked at. The count is not
     /// exact where fewer than `least` are.
-    #[kernel(workgroup = 1)]
+    #[kernel]
     pub fn uniformity<T: Float>(
         luma: &[u8],
         limits: &[i32],
@@ -276,14 +377,15 @@ impl QRLocatorKernels {
         least: u32,
         out: &mut [u32],
     ) {
-        let i = Global::id().x;
+        let i = Grid::id().x;
         let first = size / 2;
-        let across = (size - first).div_ceil(step);
+        let across = QRLocatorKernels::parts(size - first, step);
         let total = across * across * 4;
         let mut misses = 0u32;
         let mut finite = true;
         // From the last module on: maps differ the most there.
-        for number in (0..across * across).rev() {
+        for back in 0..across * across {
+            let number = across * across - 1 - back;
             let row = first + number / across * step;
             let column = first + number % across * step;
             let mut center = false;
@@ -296,7 +398,9 @@ impl QRLocatorKernels {
                 if point == 0 {
                     center = dark;
                 } else {
-                    misses += if dark == center { 0 } else { 1 };
+                    if dark != center {
+                        misses += 1;
+                    }
                 }
             }
             if !finite || total - misses < least {
@@ -315,7 +419,7 @@ impl QRLocatorKernels {
     /// no pixel, or, if `clamped`, that nearest to it; one at infinity has none.
     #[kernel]
     pub fn pixels<T: Float>(#[constant] clamped: bool, width: u32, height: u32, map: &[T], across: u32, margin: u32, points: &[T], out: &mut [u32]) {
-        let i = Global::id().x;
+        let i = Grid::id().x;
         let count = points.len() / 2;
         let (point, module) = (i % count, i / count);
         let x = (module % across) as T - margin as T + points[point * 2];
@@ -335,7 +439,7 @@ impl QRLocatorKernels {
     /// `points` pixels under it. `under` has their numbers.
     #[kernel]
     pub fn spread<T: Float>(rest: &[T], under: &[u32], points: u32, colors: &mut [T]) {
-        let id = Global::id();
+        let id = Grid::id();
         let mut total = QRLocatorKernels::real::<T>(0.0);
         let mut count = QRLocatorKernels::real::<T>(0.0);
         for i in 0..points {
@@ -354,14 +458,14 @@ impl QRLocatorKernels {
     /// those in `over[starts[i]..starts[i + 1]]` for pixel i, each as often as it has points there.
     #[kernel]
     pub fn remain<T: Float>(seen: &[u8], colors: &[T], over: &[u32], starts: &[u32], rest: &mut [T]) {
-        let id = Global::id();
+        let id = Grid::id();
         let (first, end) = (starts[id.y], starts[id.y + 1]);
         let count = (end - first) as T;
         let at = id.y * 3 + id.x;
         let mut left = seen[at] as T;
         for i in first..end {
             let color = colors[over[i] * 3 + id.x];
-            left = Language::precise(|| left - color / count);
+            left = left - color / count;
         }
         rest[at] = left;
     }
@@ -369,25 +473,15 @@ impl QRLocatorKernels {
     #[allow(dead_code)] // Only the build script calls it.
     pub fn rehearse<T: Float>(device: &Device) -> Result<()> {
         let (bytes, out) = (device.buffer::<u8>(3)?, device.buffer::<u8>(3)?);
-        let (words, counts) = (device.buffer::<u32>(2)?, device.buffer::<u32>(1)?);
+        let (words, counts, starts) = (device.buffer::<u32>(2)?, device.buffer::<u32>(1)?, device.buffer::<u32>(2)?);
         let ranges = device.buffer::<UInt2>(1)?;
         let (limits, ways) = (device.buffer::<i32>(1)?, device.buffer::<i32>(256)?);
         let (map, values) = (device.buffer::<T>(9)?, device.buffer::<T>(3)?);
         device.run(Self::tile_ranges(&bytes, 1, 1, 1, 1, &ranges), [1, 1])?;
         device.run(Self::tile_limits(&ranges, &ways, 1, 0, &limits), [1, 1])?;
         for inverted in [false, true] {
-            device.run(Self::darken(&bytes, &limits, 1, 1, inverted, 1, 0, 0, &out), [1, 1])?;
+            device.run(Self::crossings(&bytes, &limits, 1, 1, inverted, 1, 0, 0, 1, &out, &starts, &words, &counts), 1)?;
         }
-        // Mibri has other kernels for whole words than for other lengths, and for much than for little.
-        for length in [4, 5, Self::BAND, Self::BAND - 1] {
-            let runs = device.buffer::<u32>(length)?;
-            let (dark, kinds) = (device.buffer::<u8>(length)?, device.buffer::<u8>(length)?);
-            let mut commands = device.commands();
-            RunLength::encode(&mut commands, &dark, &runs, &kinds, &counts)?;
-            commands.submit()?;
-        }
-        let proportions = Self::proportions(1, 1, &words, &bytes, &out);
-        device.run(proportions, 1)?;
         let agreeing = Self::agreeing(&bytes, &limits, 1, 1, 1, 0, &map, &map, &map, &bytes, 0, &counts);
         device.run(agreeing, 1)?;
         let darks = Self::darks(&bytes, &limits, 1, 1, 1, 0, &map, &map, &out);

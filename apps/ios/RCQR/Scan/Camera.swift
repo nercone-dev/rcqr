@@ -2,9 +2,12 @@
 import Synchronization
 
 /// The back camera, whose frames are read one at a time.
-nonisolated final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+nonisolated final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate,
+    AVCaptureSessionControlsDelegate, @unchecked Sendable {
     /// What a frame showed, with its corners from (0, 0) to (1, 1) as the camera sees them.
     struct Sight: Sendable {
+        /// The same for the same code in each frame.
+        let id: UInt64
         let reading: CodeReading
         let corners: [CGPoint]
     }
@@ -40,12 +43,15 @@ nonisolated final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDe
     let device: AVCaptureDevice? = Camera.find()
     // Starting, stopping and settings, which take long, happen here one after another.
     private let control: DispatchQueue = DispatchQueue(label: "dev.nercone.rcqr.camera")
-    private let frames: DispatchQueue = DispatchQueue(label: "dev.nercone.rcqr.frames", qos: .userInitiated)
+    private let frames: DispatchQueue = DispatchQueue(label: "dev.nercone.rcqr.frames", qos: .userInteractive)
     private let handler: Mutex<Handler?> = Mutex(nil)
-    /// The time of the last frame that was read. Only used on `frames`.
-    private var last: CMTime = .invalid
-    /// More frames in a second would hardly find a code sooner, but use up the battery.
-    private static let interval: CMTime = CMTime(value: 80, timescale: 1000)
+    // Only used on `frames`.
+    private let tracker: CodeTracker? = try? CodeTracker()
+    /// The time of the last frame that was read, if it showed no code.
+    private var idle: CMTime?
+    /// Codes in sight are followed in every frame. While there are none, more frames in a second
+    /// would hardly find one sooner, but use up the battery.
+    private static let interval: CMTime = CMTime(value: 60, timescale: 1000)
     // Only used on `control`.
     private var isConfigured: Bool = false
     private var base: CGFloat = 1
@@ -190,6 +196,14 @@ nonisolated final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDe
             }
             device.unlockForConfiguration()
         }
+        // Sliding on Camera Control makes the picture larger.
+        if session.supportsControls {
+            let zoom = AVCaptureSystemZoomSlider(device: device)
+            if session.canAddControl(zoom) {
+                session.addControl(zoom)
+                session.setControlsDelegate(self, queue: control)
+            }
+        }
         // The system can turn it off, too, as when the device gets hot.
         torch = device.observe(\.isTorchActive, options: .new) { [weak self] device, _ in
             self?.send(.torch(device.isTorchActive))
@@ -200,27 +214,37 @@ nonisolated final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         return true
     }
 
+    // The system shows controls only if there is a delegate. Nothing else has to change for them.
+    func sessionControlsDidBecomeActive(_ session: AVCaptureSession) {}
+    func sessionControlsWillEnterFullscreenAppearance(_ session: AVCaptureSession) {}
+    func sessionControlsWillExitFullscreenAppearance(_ session: AVCaptureSession) {}
+    func sessionControlsDidBecomeInactive(_ session: AVCaptureSession) {}
+
     func captureOutput(
         _ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection
     ) {
         let now = sample.presentationTimeStamp
-        guard !last.isValid || now - last >= Self.interval || now < last, let frame = sample.imageBuffer else { return }
-        last = now
-        process(frame)
+        if let idle, now >= idle, now - idle < Self.interval { return }
+        guard let frame = sample.imageBuffer else { return }
+        idle = process(frame) ? nil : now
     }
 
-    /// Reads a frame if somebody waits for what it shows.
-    func process(_ frame: CVPixelBuffer) {
-        guard let handler = handler.withLock({ $0 }) else { return }
-        handler.run(.sight(Self.sights(of: frame)))
+    /// Reads a frame if somebody waits for what it shows, and tells whether it shows a code.
+    @discardableResult
+    func process(_ frame: CVPixelBuffer) -> Bool {
+        guard let handler = handler.withLock({ $0 }) else { return false }
+        let sights = sights(of: frame)
+        handler.run(.sight(sights))
+        return !sights.isEmpty
     }
 
-    static func sights(of frame: CVPixelBuffer) -> [Sight] {
-        guard let readings = try? CodeReading.all(frame: frame) else { return [] }
+    func sights(of frame: CVPixelBuffer) -> [Sight] {
+        guard let seen = try? tracker?.update(frame) else { return [] }
         let width = CGFloat(CVPixelBufferGetWidth(frame))
         let height = CGFloat(CVPixelBufferGetHeight(frame))
-        return readings.map { reading in
-            Sight(reading: reading, corners: reading.corners.map { CGPoint(x: $0.x / width, y: $0.y / height) })
+        return seen.map { sight in
+            let corners = sight.reading.corners.map { CGPoint(x: $0.x / width, y: $0.y / height) }
+            return Sight(id: sight.id, reading: sight.reading, corners: corners)
         }
     }
 }

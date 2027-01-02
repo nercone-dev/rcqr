@@ -11,14 +11,10 @@ fn main() -> Result<()> {
     println!("cargo::rerun-if-changed=build.rs");
     println!("cargo::rerun-if-changed=src/kernels");
     let mut precompiler = Precompiler::for_build_script()?;
-    for profile in precompiler.processors()? {
-        precompiler.record(profile, Kernels::rehearse)?;
-    }
-    if std::env::var_os("CARGO_FEATURE_METAL").is_some() && std::env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple") {
-        // Whether the GPU has matrix units makes a kernel another one, though none here uses them.
-        for matrix_units in [false, true] {
-            precompiler.record(Profile::metal(matrix_units), Kernels::rehearse)?;
-        }
+    precompiler.record(&Profile::processor(), Kernels::rehearse)?;
+    #[cfg(feature = "metal")]
+    if std::env::var("CARGO_CFG_TARGET_VENDOR").as_deref() == Ok("apple") {
+        precompiler.record(&Profile::metal(), Kernels::rehearse)?;
     }
     precompiler.finish()
 }

@@ -80,11 +80,9 @@ impl ReedSolomon {
         (0..checks).fold(vec![1], |out, i| self.product(&out, &[1, self.power(self.first_root + i)]))
     }
 
-    /// The room for the polynomials of a code, of those that kernels are compiled for.
-    fn room(checks: usize) -> u32 {
-        let fits = |room: &u32| checks < *room as usize;
-        let [small, large] = ReedSolomonKernels::ROOMS;
-        if fits(&small) { small } else { large }
+    /// Whether the polynomials of a code fit in the smaller room that kernels are compiled for.
+    fn is_small(checks: usize) -> bool {
+        checks < ReedSolomonKernels::SMALL_ROOM
     }
 
     /// The tables of the field on the device: the powers, twice after
@@ -130,15 +128,12 @@ impl ReedSolomon {
         let [exp, log] = self.tables(processor)?;
         let (symbols, starts) = Self::join(blocks.iter().copied())?;
         let out = processor.buffer(blocks.len() * checks)?;
-        let kernel = ReedSolomonKernels::encode(
-            Self::room(checks),
-            &exp,
-            &log,
-            &processor.upload(&self.generator(checks)[1..])?,
-            &processor.upload(&symbols)?,
-            &processor.upload(&starts)?,
-            &out,
-        );
+        let encode = if Self::is_small(checks) {
+            ReedSolomonKernels::encode::<{ ReedSolomonKernels::SMALL_ROOM }>
+        } else {
+            ReedSolomonKernels::encode::<{ ReedSolomonKernels::LARGE_ROOM }>
+        };
+        let kernel = encode(&exp, &log, &processor.upload(&self.generator(checks)[1..])?, &processor.upload(&symbols)?, &processor.upload(&starts)?, &out);
         processor.run(kernel, Processor::count(blocks.len())?)?;
         Ok(out.read()?.chunks(checks).map(<[u8]>::to_vec).collect())
     }
@@ -205,8 +200,12 @@ impl ReedSolomon {
         let (symbols, starts) = Self::join(blocks)?;
         let out = processor.buffer(attempts.len() * width)?;
         let successes = processor.buffer(attempts.len())?;
-        let kernel = ReedSolomonKernels::decode(
-            Self::room(checks),
+        let decode = if Self::is_small(checks) {
+            ReedSolomonKernels::decode::<{ ReedSolomonKernels::SMALL_ROOM }>
+        } else {
+            ReedSolomonKernels::decode::<{ ReedSolomonKernels::LARGE_ROOM }>
+        };
+        let kernel = decode(
             &exp,
             &log,
             Processor::count(self.first_root % Self::ORDER)?,

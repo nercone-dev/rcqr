@@ -289,6 +289,10 @@ impl RCQRReading for RCQR1Reading {
     fn text(&self) -> Result<String, Error> {
         RCQR1Reading::text(self)
     }
+
+    fn moved(self, x: f64, y: f64) -> RCQR1Reading {
+        RCQR1Reading { location: self.location.map(|location| location.moved(x, y)), ..self }
+    }
 }
 
 /// An RCQR as defined by spec/v1.md: a QR code in front of three
@@ -485,7 +489,7 @@ impl RCQR1 {
     }
 
     /// The symbol as an image with `module_size` pixels per module.
-    pub fn to_raster(&self, module_size: usize, quiet_zone: usize) -> Result<Raster, Error> {
+    pub fn to_raster(&self, module_size: usize, quiet_zone: usize) -> Result<Raster<'static>, Error> {
         let margin = quiet_zone.checked_mul(module_size);
         Raster::from_grid(&self.colors()?, module_size, margin.ok_or(Error::ImageTooLarge)?, self.palette.background)
     }
@@ -682,6 +686,10 @@ impl RCQRBase for RCQR1 {
         RCQR1::read(raster)
     }
 
+    fn read_all(raster: &Raster) -> Result<Vec<RCQR1Reading>, Error> {
+        RCQR1::read_all(raster)
+    }
+
     fn read_colors(colors: &Grid<RGB>) -> Result<RCQR1Reading, Error> {
         RCQR1::read_colors(colors)
     }
@@ -698,7 +706,7 @@ impl RCQRBase for RCQR1 {
         RCQR1::to_svg(self, RCQR1::DEFAULT_QUIET_ZONE)
     }
 
-    fn to_raster(&self) -> Result<Raster, Error> {
+    fn to_raster(&self) -> Result<Raster<'static>, Error> {
         RCQR1::to_raster(self, RCQR1::DEFAULT_MODULE_SIZE, RCQR1::DEFAULT_QUIET_ZONE)
     }
 }

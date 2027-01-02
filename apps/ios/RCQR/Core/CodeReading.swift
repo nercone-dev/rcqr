@@ -4,7 +4,7 @@ import CoreVideo
 import Foundation
 
 /// What was read from an image.
-nonisolated struct CodeReading: Equatable, Sendable {
+nonisolated struct CodeReading: Codable, Equatable, Sendable {
     /// `nil` if the text is in a character set that is not supported.
     let text: String?
     let data: Data
@@ -16,21 +16,27 @@ nonisolated struct CodeReading: Equatable, Sendable {
     /// The corners around the code, in pixels of the image.
     let corners: [CGPoint]
 
+    /// A function of the library that reads pixels: these and their number of bytes, the width, the
+    /// height, the bytes from one row to the next, their format, and where the readings go.
+    typealias Reader = (
+        UnsafePointer<UInt8>?, Int, Int, Int, Int, rcqr_format, UnsafeMutablePointer<OpaquePointer?>
+    ) -> rcqr_status
+
+    /// The codes in an image with their numbers.
     private static func all(
-        pixels: UnsafeRawBufferPointer, width: Int, height: Int, stride: Int, format: rcqr_format
-    ) throws(RCQRError) -> [CodeReading] {
+        pixels: UnsafeRawBufferPointer, width: Int, height: Int, stride: Int, format: rcqr_format, reader: Reader
+    ) throws(RCQRError) -> [(id: UInt64, reading: CodeReading)] {
         var handle: OpaquePointer?
-        try RCQRError.check(rcqr_read_all(
+        try RCQRError.check(reader(
             pixels.bindMemory(to: UInt8.self).baseAddress, pixels.count, width, height, stride, format, &handle
         ))
         guard let handle else { throw .failure }
         defer { rcqr_readings_free(handle) }
-        var readings: [CodeReading] = []
+        var readings: [(id: UInt64, reading: CodeReading)] = []
         for index in 0 ..< rcqr_readings_count(handle) {
             guard let item = rcqr_readings_get(handle, index) else { throw .failure }
-            readings.append(try CodeReading(handle: item))
+            readings.append((rcqr_readings_id(handle, index), try CodeReading(handle: item)))
         }
-        guard !readings.isEmpty else { throw .notFound }
         return readings
     }
 
@@ -48,7 +54,7 @@ nonisolated struct CodeReading: Equatable, Sendable {
     }
 
     /// Reads a frame of the camera with 32 bits per pixel, blue first.
-    static func all(frame: CVPixelBuffer) throws(RCQRError) -> [CodeReading] {
+    static func all(frame: CVPixelBuffer, reader: Reader) throws(RCQRError) -> [(id: UInt64, reading: CodeReading)] {
         guard CVPixelBufferGetPixelFormatType(frame) == kCVPixelFormatType_32BGRA,
               CVPixelBufferLockBaseAddress(frame, .readOnly) == kCVReturnSuccess
         else { throw .failure }
@@ -57,7 +63,7 @@ nonisolated struct CodeReading: Equatable, Sendable {
         let (height, stride) = (CVPixelBufferGetHeight(frame), CVPixelBufferGetBytesPerRow(frame))
         return try all(
             pixels: UnsafeRawBufferPointer(start: address, count: height * stride),
-            width: CVPixelBufferGetWidth(frame), height: height, stride: stride, format: RCQR_FORMAT_BGRX
+            width: CVPixelBufferGetWidth(frame), height: height, stride: stride, format: RCQR_FORMAT_BGRX, reader: reader
         )
     }
 
@@ -86,10 +92,12 @@ nonisolated struct CodeReading: Equatable, Sendable {
         context.draw(image, in: area)
         // The pixels live as long as the context.
         return try withExtendedLifetime(context) { () throws(RCQRError) in
-            try all(
+            let readings = try all(
                 pixels: UnsafeRawBufferPointer(start: address, count: height * context.bytesPerRow),
-                width: width, height: height, stride: context.bytesPerRow, format: RCQR_FORMAT_RGBX
+                width: width, height: height, stride: context.bytesPerRow, format: RCQR_FORMAT_RGBX, reader: rcqr_read_all
             )
+            guard !readings.isEmpty else { throw .notFound }
+            return readings.map(\.reading)
         }
     }
 }

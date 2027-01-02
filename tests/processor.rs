@@ -37,7 +37,7 @@ fn every_kernel_is_compiled_with_the_crate() {
 }
 
 /// A symbol on a plain area with these sides, its top left corner at (`x`, `y`).
-fn placed(symbol: &Raster, [width, height]: [usize; 2], [x, y]: [usize; 2]) -> Raster {
+fn placed(symbol: &Raster, [width, height]: [usize; 2], [x, y]: [usize; 2]) -> Raster<'static> {
     let mut data = symbol.pixel(0, 0).repeat(width * height);
     for row in 0..symbol.height() {
         let from = row * symbol.width() * 3;

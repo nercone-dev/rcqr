@@ -131,7 +131,22 @@ rcqr_status rcqr_read_all(const uint8_t *pixels, size_t length, size_t width, si
 size_t rcqr_readings_count(const rcqr_readings *readings);
 /* Borrowed until rcqr_readings_free. NULL for an index outside the collection. */
 const rcqr_reading *rcqr_readings_get(const rcqr_readings *readings, size_t index);
+/* A number for the reading: that of its place, or, from rcqr_tracker_update, the same one for
+ * the same code in each image. UINT64_MAX for an index outside the collection. */
+uint64_t rcqr_readings_id(const rcqr_readings *readings, size_t index);
 void rcqr_readings_free(rcqr_readings *readings);
+
+/* Follows the codes in images that come one after another, as from a camera. The whole image is
+ * only searched from time to time; in between, each code is read where it is expected, which
+ * takes a fraction of the time. Only one thread at a time may use a tracker. Free it with
+ * rcqr_tracker_free. */
+typedef struct rcqr_tracker rcqr_tracker;
+rcqr_status rcqr_tracker_new(rcqr_tracker **out);
+void rcqr_tracker_free(rcqr_tracker *tracker);
+/* The codes in the next image, as from rcqr_read_all, but those that came first before the others. */
+rcqr_status rcqr_tracker_update(rcqr_tracker *tracker, const uint8_t *pixels, size_t length,
+                                size_t width, size_t height, size_t stride, rcqr_format format,
+                                rcqr_readings **out);
 
 /* The text of the symbol in UTF-8, without a zero at its end. */
 rcqr_status rcqr_reading_text(const rcqr_reading *reading, rcqr_bytes *out);

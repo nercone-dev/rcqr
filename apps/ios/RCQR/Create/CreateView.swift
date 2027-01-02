@@ -4,6 +4,8 @@ import SwiftUI
 struct CreateView: View {
     @Binding var draft: Draft
     @Binding var chosenPalette: String?
+    /// Whether the palette editor is open, until it is out of sight.
+    @Binding var isEditing: Bool
     @Environment(Library.self) private var library
     @Environment(\.openURL) private var openURL
     @Environment(\.horizontalSizeClass) private var widthClass
@@ -52,7 +54,8 @@ struct CreateView: View {
             .navigationTitle("Create")
             .navigationBarTitleDisplayMode(isWide ? .inline : .automatic)
             .toolbar { toolbar }
-            .sheet(item: $edited) { palette in
+            .onChange(of: edited?.id) { if edited != nil { isEditing = true } }
+            .sheet(item: $edited, onDismiss: { isEditing = false }) { palette in
                 PaletteEditor(palette: palette, sample: draft.text) {
                     draft.colors = $0.colors
                     chosenPalette = $0.id.uuidString

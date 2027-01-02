@@ -16,27 +16,8 @@ struct ReadingSheet: View {
                     ReadingView(reading: reading, colors: colors, use: use)
                 } else {
                     List(readings.indices, id: \.self) { index in
-                        let reading = readings[index]
                         Button { selected = index } label: {
-                            HStack(spacing: 12) {
-                                Text(verbatim: String(index + 1))
-                                    .font(.headline.monospacedDigit())
-                                    .foregroundStyle(.white)
-                                    .frame(minWidth: 36, minHeight: 36)
-                                    .background(Color(.prominentButton), in: .circle)
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(reading.isLayered ? "RCQR" : "QR code").font(.headline)
-                                    if let text = reading.text, text.isEmpty {
-                                        Text("This code is empty.")
-                                    } else {
-                                        Text(verbatim: reading.text.map(VisibleText.of) ?? VisibleText.hex(reading.data))
-                                            .lineLimit(2)
-                                    }
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right").foregroundStyle(.secondary)
-                            }
-                            .contentShape(.rect)
+                            CodeRow(number: index + 1, reading: readings[index], preview: readings[index].preview)
                         }
                         .buttonStyle(.plain)
                     }

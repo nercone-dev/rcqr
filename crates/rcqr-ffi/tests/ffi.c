@@ -85,7 +85,24 @@ int main(void) {
     assert(rcqr_readings_count(all) == 2 && rcqr_readings_get(all, 2) == NULL);
     assert(rcqr_reading_details(rcqr_readings_get(all, 1), &details) == RCQR_OK);
     assert(fabs(details.corners[0][1] - near - side) < 1);
+    assert(rcqr_readings_id(all, 0) == 0 && rcqr_readings_id(all, 1) == 1 && rcqr_readings_id(all, 2) == UINT64_MAX);
     rcqr_readings_free(all);
+    all = NULL;
+
+    /* The code stays the same one while it moves, and another one beside it does not. */
+    rcqr_tracker *tracker = NULL;
+    assert(rcqr_tracker_new(NULL) == RCQR_INVALID_ARGUMENT && rcqr_tracker_new(&tracker) == RCQR_OK);
+    assert(rcqr_tracker_update(NULL, pair, stride * side, side, side, stride, RCQR_FORMAT_BGRX, &all) == RCQR_INVALID_ARGUMENT);
+    assert(rcqr_tracker_update(tracker, pair, 1, side, side, stride, RCQR_FORMAT_BGRX, &all) == RCQR_INVALID_ARGUMENT && all == NULL);
+    for (size_t moved = 0; moved < 12; moved += 4) {
+        assert(rcqr_tracker_update(tracker, pair + stride * moved, stride * side, side, side, stride, RCQR_FORMAT_BGRX, &all) == RCQR_OK);
+        assert(rcqr_readings_count(all) == 1 && rcqr_readings_id(all, 0) == 0);
+        assert(rcqr_reading_details(rcqr_readings_get(all, 0), &details) == RCQR_OK);
+        assert(fabs(details.corners[0][1] - near + (double)moved) < 1);
+        rcqr_readings_free(all);
+    }
+    rcqr_tracker_free(tracker);
+    rcqr_tracker_free(NULL);
     free(pair);
     memset(pixels, 0, stride * side);
     assert(rcqr_read_all(pixels, stride * side, side, side, stride, RCQR_FORMAT_BGRX, &all) == RCQR_OK);

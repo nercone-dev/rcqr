@@ -1423,24 +1423,6 @@
         }
       }
     },
-    "Show result": {
-      "comment": "scan_show_result",
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Show result"
-          }
-        },
-        "ja": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "結果を表示"
-          }
-        }
-      }
-    },
     "Smallest code. Survives little damage.": {
       "comment": "error_correction_l",
       "extractionState": "manual",

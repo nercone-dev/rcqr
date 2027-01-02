@@ -358,7 +358,7 @@ impl CLI {
     }
 
     /// The PNG image in `file`, of which no more is read than needed to refuse it.
-    pub fn read_raster(file: &mut impl Read) -> Result<Raster, String> {
+    pub fn read_raster(file: &mut impl Read) -> Result<Raster<'static>, String> {
         let read = |file: &mut dyn Read, limit: usize, data: &mut Vec<u8>| {
             // No more than MAX_FILE_SIZE, which fits in 64 bits.
             let result = file.take(limit as u64).read_to_end(data);

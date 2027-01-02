@@ -2,6 +2,8 @@ package dev.nercone.rcqr.core
 
 /** A symbol that was read in an image. The Rust library calls the constructor. */
 class Reading(
+    /** The place among the symbols of an image. A [Tracker] gives the same symbol the same number in each image. */
+    val id: Long,
     /** `null` if the character set is not supported, or the text invalid in it. */
     val text: String?,
     val data: ByteArray,

@@ -1,36 +1,39 @@
-use mibri::algorithm::{Luma, PixelOrder};
-use mibri::{Buffer, Device, Fence, Result};
+use mibri::prelude::*;
+use mibri::{Device, Result};
 
-/// Kernels of [Mibri](mibri::algorithm::Luma) for the brightness of images.
+/// Kernels for the brightness of images.
 pub struct LumaKernels;
 
 impl LumaKernels {
-    /// The orders of samples for which they are compiled, and whether the last sample is the opacity.
-    pub const FORMATS: [(PixelOrder, bool); 5] =
-        [(PixelOrder::RGB, false), (PixelOrder::RGBA, false), (PixelOrder::RGBA, true), (PixelOrder::BGRA, false), (PixelOrder::BGRA, true)];
+    /// The samples of a pixel, the places of red and blue among them, and whether the last
+    /// one is the opacity, for which [`Self::luma`] is compiled. Green is the second one.
+    pub const FORMATS: [(u32, u32, u32, bool); 5] = [(3, 0, 2, false), (4, 0, 2, false), (4, 0, 2, true), (4, 2, 0, false), (4, 2, 0, true)];
 
-    /// Starts to compute the luma of some pixels. Those that are not opaque are blended with white.
-    pub fn run(device: &Device, order: PixelOrder, blended: bool, pixels: &Buffer<u8>, out: &Buffer<u8>) -> Result<Fence> {
-        // Of more pixels, Mibri says that they do not fit.
-        let count = u32::try_from(out.len()).unwrap_or(u32::MAX);
-        let luma = Luma::new(count, 1, order);
-        let luma = if blended { luma.over_white() } else { luma };
-        let mut commands = device.commands();
-        luma.record(&mut commands, pixels, out)?;
-        commands.submit()
+    /// The Rec. 601 luma of each pixel, rounded to the nearest. Those that are not opaque
+    /// are blended with white first.
+    #[kernel]
+    pub fn luma(#[constant] samples: u32, #[constant] red: u32, #[constant] blue: u32, #[constant] blended: bool, pixels: &[u8], out: &mut [u8]) {
+        let i = Grid::id().x;
+        let first = i * samples;
+        let mut total = 500u32;
+        #[unroll]
+        for (place, weight) in [(red, 299u32), (1, 587), (blue, 114)] {
+            let value = pixels[first + place] as u32;
+            let value = if blended {
+                let alpha = pixels[first + samples - 1] as u32;
+                (value * alpha + (255 - alpha) * 255 + 127) / 255
+            } else {
+                value
+            };
+            total += value * weight;
+        }
+        // The weights add up to 1000, so this is at most 255.
+        out[i] = (total / 1000) as u8;
     }
 
     #[allow(dead_code)] // Only the build script calls it.
     pub fn rehearse(device: &Device) -> Result<()> {
-        for (order, blended) in Self::FORMATS {
-            // Some devices take four pixels at once where that is possible.
-            for count in [4, 5] {
-                let (from, to) = (device.buffer(count * 4)?, device.buffer(count)?);
-                let samples = if order == PixelOrder::RGB { 3 } else { 4 };
-                let from = from.slice(..count * samples);
-                Self::run(device, order, blended, &from, &to)?;
-            }
-        }
-        Ok(())
+        let (pixels, out) = (device.buffer(4)?, device.buffer(1)?);
+        Self::FORMATS.into_iter().try_for_each(|(samples, red, blue, blended)| device.run(Self::luma(samples, red, blue, blended, &pixels, &out), 1))
     }
 }

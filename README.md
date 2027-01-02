@@ -37,7 +37,7 @@ with open("photo.png", "rb") as file:
     print(RCQR.read(Raster.from_png(file.read())).text)
 ```
 
-Use `RCQR.read_all(raster)` to read multiple codes in one image. Copies at different positions appear separately. In the apps, choose a code from the list by matching its number to the image.
+Use `RCQR.read_all(raster)` to read multiple codes in one image. Copies at different positions appear separately. Use `RCQRTracker` to follow codes through the frames of a camera. In the apps, all codes in sight are listed while the camera runs, with the numbers that they have in the picture.
 
 ## Implementations
 Python and Rust, both in `src` (the `rcqr` package and the `rcqr` crate), are the two implementations, each with the same library interface and command line tool. See [docs/implementations.md](https://github.com/nercone-dev/rcqr/blob/main/docs/implementations.md). The Rust implementation computes with [Mibri](https://github.com/nercone-dev/mibri), and can be used from C, too.

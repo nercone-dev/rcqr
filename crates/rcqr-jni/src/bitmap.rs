@@ -62,7 +62,7 @@ impl<'a, 'local> LockedBitmap<'a, 'local> {
     }
 
     /// The image, whose opacity is not looked at.
-    pub fn raster(&self) -> Result<Raster, BridgeError> {
+    pub fn raster(&self) -> Result<Raster<'_>, BridgeError> {
         let size = |value: u32| usize::try_from(value).map_err(|_| BridgeError::Argument);
         let (width, height) = (size(self.info.width)?, size(self.info.height)?);
         let stride = size(self.info.stride)?;

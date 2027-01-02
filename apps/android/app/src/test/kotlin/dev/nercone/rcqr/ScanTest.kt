@@ -1,10 +1,11 @@
 package dev.nercone.rcqr
 
 import androidx.camera.core.CameraState
+import dev.nercone.rcqr.core.Reading
 import dev.nercone.rcqr.ui.scan.CameraProblem
+import dev.nercone.rcqr.ui.scan.CodesInSight
 import dev.nercone.rcqr.ui.scan.Outline
 import dev.nercone.rcqr.ui.scan.PhotoReader
-import dev.nercone.rcqr.ui.scan.Sightings
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -43,54 +44,61 @@ class ScanTest {
         assertEquals(4_000_000L, PhotoReader.pixelLimit(0))
     }
 
+    private fun reading(id: Long, text: String): Reading =
+        Reading(id, text, text.toByteArray(), true, 0, 1, 0, DoubleArray(8) { id.toDouble() })
+
+    private val CodesInSight.texts: List<String?> get() = codes.map { it.reading.text }
+
     @Test
-    fun codesAreNewsOnceUntilTheyWereOutOfSight() {
-        val sightings = Sightings()
-        val (a: ByteArray, b: ByteArray) = listOf(byteArrayOf(1), byteArrayOf(2))
-        assertTrue(sightings.see(a, 0))
-        for (time in 100L..5_000L step 100) assertFalse(sightings.see(a.clone(), time))
+    fun codesKeepTheirPlacesInTheList() {
+        val sights = CodesInSight()
+        val (a: Reading, b: Reading) = reading(0, "a") to reading(1, "b")
+        assertTrue(sights.see(listOf(a), 0))
+        // One that comes later stands after the first.
+        assertTrue(sights.see(listOf(b, a), 30))
+        assertFalse(sights.see(listOf(a, b), 60))
+        assertEquals(listOf("a", "b"), sights.texts)
+        // A copy beside it is another code.
+        assertTrue(sights.see(listOf(a, b, reading(2, "a")), 90))
+        assertEquals(listOf("a", "b", "a"), sights.texts)
+        assertEquals(3, sights.codes.map { it.id }.toSet().size)
+    }
+
+    @Test
+    fun codesStayForAMomentButTheirOutlinesDoNot() {
+        val sights = CodesInSight()
+        val (a: Reading, b: Reading) = reading(0, "a") to reading(1, "b")
+        sights.see(listOf(a, b), 0)
         // A blurred frame or two.
-        assertFalse(sightings.see(a, 5_500))
-        assertTrue(sightings.see(a, 6_200))
-        // Two codes in sight that are read by turns.
-        assertTrue(sightings.see(b, 6_300))
-        for (time in 6_400L..8_000L step 200) {
-            assertFalse(sightings.see(a, time))
-            assertFalse(sightings.see(b, time + 100))
-        }
-        sightings.forget()
-        assertTrue(sightings.see(a, 8_200))
+        assertFalse(sights.see(listOf(b), CodesInSight.OUTLINE))
+        assertEquals(listOf(true, true), sights.codes.map { it.isVisible })
+        assertFalse(sights.see(listOf(b), CodesInSight.OUTLINE + 1))
+        assertEquals(listOf(false, true), sights.codes.map { it.isVisible })
+        val outline: Outline = Outline.ofVisible(sights.codes, 100, 50)!!
+        assertEquals(listOf(2), outline.numbers)
+        assertEquals(8, outline.corners.size)
+        // The tracker has given it another number meanwhile.
+        assertFalse(sights.see(listOf(b, reading(7, "a")), CodesInSight.MEMORY))
+        assertEquals(listOf("a", "b"), sights.texts)
+        assertTrue(sights.codes.all { it.isVisible })
+        assertFalse(sights.see(emptyList(), 2 * CodesInSight.MEMORY + 1))
+        assertTrue(sights.codes.isEmpty())
+        assertNull(Outline.ofVisible(sights.codes, 100, 50))
     }
 
     @Test
-    fun closedResultsStayClosedWhileTheCameraStarts() {
-        val sightings = Sightings()
-        val code: ByteArray = byteArrayOf(1)
-        assertTrue(sightings.see(code, 0))
-        sightings.pause(100)
-        sightings.ignore(code)
-        // However long the result was looked at.
-        sightings.resume(60_000)
-        assertFalse(sightings.see(code, 62_500))
-        for (time in 62_600L..70_000L step 500) assertFalse(sightings.see(code, time))
-        assertTrue(sightings.see(code, 71_000))
-        // Another code is news at once, and the first one after it was out of sight.
-        sightings.pause(71_100)
-        sightings.resume(72_000)
-        assertTrue(sightings.see(byteArrayOf(2), 72_100))
-        assertTrue(sightings.see(code, 75_100))
-    }
-
-    @Test
-    fun codesInSightAreKnownAfterAnImageWasChosen() {
-        val sightings = Sightings()
-        val (seen: ByteArray, gone: ByteArray) = listOf(byteArrayOf(1), byteArrayOf(2))
-        assertTrue(sightings.see(gone, 0))
-        assertTrue(sightings.see(seen, 2_000))
-        sightings.pause(2_100)
-        sightings.resume(30_000)
-        assertFalse(sightings.see(seen, 31_000))
-        assertTrue(sightings.see(gone, 31_100))
+    fun codesGetTimeToBeSeenAgainAfterAPause() {
+        val sights = CodesInSight()
+        sights.see(listOf(reading(3, "a")), 0)
+        // However long a result was looked at.
+        sights.resume(60_000)
+        assertFalse(sights.see(emptyList(), 60_000 + CodesInSight.START))
+        assertEquals(listOf(false), sights.codes.map { it.isVisible })
+        // A new tracker counts from the start again, and another code has the old number.
+        assertTrue(sights.see(listOf(reading(3, "b"), reading(4, "a")), 60_000 + CodesInSight.START))
+        assertEquals(listOf("a", "b"), sights.texts)
+        sights.forget()
+        assertTrue(sights.see(listOf(reading(4, "a")), 70_000))
     }
 
     @Test

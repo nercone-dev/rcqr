@@ -94,7 +94,6 @@
     {"id": "scan_hint", "en": "Point the camera at a code", "ja": "カメラをコードに向けてください"},
     {"id": "scan_torch_on", "en": "Turn the light on", "ja": "ライトをつける"},
     {"id": "scan_torch_off", "en": "Turn the light off", "ja": "ライトを消す"},
-    {"id": "scan_show_result", "en": "Show result", "ja": "結果を表示"},
     {"id": "scan_reading", "en": "Reading the image", "ja": "画像を読み取っています"},
     {"id": "scan_not_found", "en": "No code was found in this image.", "ja": "この画像からコードは見つかりませんでした。"},
     {"id": "scan_image_failed", "en": "This image cannot be opened.", "ja": "この画像は開けません。"},

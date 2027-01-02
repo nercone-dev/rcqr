@@ -15,7 +15,7 @@ pub mod versions;
 
 pub use error::Error;
 pub use helpers::{QRCode, QRErrorCorrection, QRSegment, Raster};
-pub use versions::{RCQR1, RCQR1Options, RCQR1Palette, RCQR1Reading, RCQRBase, RCQRReading};
+pub use versions::{RCQR1, RCQR1Options, RCQR1Palette, RCQR1Reading, RCQRBase, RCQRReading, RCQRSight, RCQRTracker, RCQRTrackerOptions};
 
 /// The latest version of RCQR.
 pub type RCQR = RCQR1;

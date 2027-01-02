@@ -74,7 +74,7 @@ nonisolated struct CoreTests {
         context.draw(image, in: CGRect(x: 640, y: 720 - 100 - side, width: side, height: side))
         CVPixelBufferUnlockBaseAddress(frame, [])
 
-        let sight = try #require(Camera.sights(of: frame).first)
+        let sight = try #require(Camera().sights(of: frame).first)
         #expect(sight.reading.text == Self.text)
         let (near, far) = (CGPoint(x: 672, y: 132), CGFloat(symbol.size * 8))
         let expected = [
@@ -96,7 +96,7 @@ nonisolated struct CoreTests {
         camera.start { event in
             if case .sight = event { count.add(1, ordering: .relaxed) }
         }
-        for _ in 0 ..< 50_000 { autoreleasepool { camera.process(frame) } }
+        for _ in 0 ..< 50_000 { autoreleasepool { _ = camera.process(frame) } }
         camera.stop()
         camera.process(frame)
         #expect(count.load(ordering: .relaxed) == 50_000)

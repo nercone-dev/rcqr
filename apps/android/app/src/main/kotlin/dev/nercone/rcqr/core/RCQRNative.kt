@@ -24,5 +24,11 @@ internal object RCQRNative {
 
     external fun read(pixels: ByteBuffer, width: Int, height: Int, stride: Int): Array<Reading>
 
+    external fun newTracker(): Long
+
+    external fun freeTracker(tracker: Long)
+
+    external fun track(tracker: Long, pixels: ByteBuffer, width: Int, height: Int, stride: Int): Array<Reading>
+
     external fun readBitmap(bitmap: Bitmap): Array<Reading>
 }

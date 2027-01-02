@@ -34,14 +34,14 @@ impl QRCodeKernels {
     /// following, one symbol after another. `formats` has the format information of each.
     #[kernel]
     pub fn draw(contents: &[u8], size: u32, first_mask: u32, formats: &[u32], out: &mut [u8]) {
-        let id = Global::id();
+        let id = Grid::id();
         let module = id.y * size + id.x;
         let content = contents[module] as u32;
         let value = if content >= 4 {
             formats[id.z] >> (content - 4) & 1
         } else if content >= 2 {
             let inverted = QRCodeKernels::is_inverted(first_mask + id.z, id.y, id.x);
-            (content & 1) ^ if inverted { 1 } else { 0 }
+            (content & 1) ^ if inverted { 1u32 } else { 0 }
         } else {
             content
         };
@@ -52,7 +52,7 @@ impl QRCodeKernels {
     /// in each row (`id.x < size`) and column (from there on) of each symbol.
     #[kernel]
     pub fn line_penalties(modules: &[u8], size: u32, out: &mut [u32]) {
-        let id = Global::id();
+        let id = Grid::id();
         let first = id.y * size * size;
         let is_row = id.x < size;
         let start = first + if is_row { id.x * size } else { id.x - size };
@@ -70,15 +70,21 @@ impl QRCodeKernels {
                 if value == last {
                     run += 1;
                 } else {
-                    score += if run >= 5 { run - 2 } else { 0 };
+                    if run >= 5 {
+                        score += run - 2;
+                    }
                     run = 1;
                     last = value;
                 }
             }
             seen = (seen << 1 | value) & 0x7FF;
-            score += if i >= 6 && (seen == 0b10111010000 || seen == 0b00001011101) { 40 } else { 0 };
+            if i >= 6 && (seen == 0b10111010000 || seen == 0b00001011101) {
+                score += 40;
+            }
         }
-        score += if run >= 5 { run - 2 } else { 0 };
+        if run >= 5 {
+            score += run - 2;
+        }
         out[id.y * size * 2 + id.x] = score;
     }
 
@@ -86,7 +92,7 @@ impl QRCodeKernels {
     /// modules that end in it, and its number of dark modules.
     #[kernel]
     pub fn area_penalties(modules: &[u8], size: u32, out: &mut [UInt2]) {
-        let id = Global::id();
+        let id = Grid::id();
         let start = (id.y * size + id.x) * size;
         let mut score = 0u32;
         let mut dark = 0u32;
@@ -96,23 +102,25 @@ impl QRCodeKernels {
             dark += value;
             // How many of the two in this column are dark; 1 also stands for none above.
             let pair = if id.x > 0 { value + modules[start + i - size] as u32 } else { 1 };
-            score += if pair != 1 && pair == left { 3 } else { 0 };
+            if pair != 1 && pair == left {
+                score += 3;
+            }
             left = if pair == 1 { 3 } else { pair };
         }
-        out[id.y * size + id.x] = uint2(score, dark);
+        out[id.y * size + id.x] = Vector2::of(score, dark);
     }
 
     /// The codewords in the modules at `places`, eight for each, with the
     /// highest bit first, and the least confidence of the modules of each.
     #[kernel]
     pub fn codewords(modules: &[u8], confidence: &[u8], size: u32, mask: u32, places: &[u32], out: &mut [u8], certainty: &mut [u8]) {
-        let i = Global::id().x;
+        let i = Grid::id().x;
         let mut value = 0u32;
         let mut least = 255u32;
-        for bit in 0..8 {
+        for bit in 0..8u32 {
             let place = places[i * 8 + bit];
             let inverted = QRCodeKernels::is_inverted(mask, place / size, place % size);
-            value = value << 1 | (modules[place] as u32 ^ if inverted { 1 } else { 0 });
+            value = value << 1 | (modules[place] as u32 ^ if inverted { 1u32 } else { 0 });
             least = least.min(confidence[place] as u32);
         }
         out[i] = value as u8;

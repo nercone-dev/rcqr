@@ -1,3 +1,4 @@
+import LockedCameraCapture
 import SwiftUI
 
 struct RootView: View {
@@ -11,22 +12,36 @@ struct RootView: View {
     /// The option that was chosen last among the palettes, as several can have the same colors.
     @State private var chosenPalette: String?
     @State private var isExporting: Bool = false
+    /// Whether the palette editor is open. What is changed there is not given up for a scan.
+    @State private var isEditing: Bool = false
+    /// What the capture extension read, until the editor is closed.
+    @State private var waiting: CodeHandoff?
+    /// The same, until it is shown.
+    @State private var handoff: CodeHandoff?
+    /// Counts how often the camera was asked for from outside.
+    @State private var requests: Int = 0
     @Environment(Library.self) private var library
     @Environment(\.scenePhase) private var phase
 
     var body: some View {
         TabView(selection: $section) {
             Tab("Create", systemImage: "qrcode", value: .create) {
-                CreateView(draft: $draft, chosenPalette: $chosenPalette)
+                CreateView(draft: $draft, chosenPalette: $chosenPalette, isEditing: $isEditing)
             }
             Tab("Scan", systemImage: "qrcode.viewfinder", value: .scan) {
-                ScanView(isVisible: section == .scan, colors: draft.colors, use: edit)
+                ScanView(isVisible: section == .scan && !isEditing, colors: draft.colors, use: edit, requests: requests, handoff: $handoff)
             }
             Tab("Saved", systemImage: "bookmark", value: .saved) {
                 SavedView(open: edit)
             }
         }
         .tabViewStyle(.sidebarAdaptable)
+        .onChange(of: ScanRequest.shared.isWaiting, initial: true) { scan() }
+        .onChange(of: isEditing) { scan() }
+        .onContinueUserActivity(NSUserActivityTypeLockedCameraCapture) { activity in
+            waiting = CodeHandoff(activity)
+            ScanRequest.shared.isWaiting = true
+        }
         .onChange(of: phase) { if phase == .active { library.retry() } }
         .alert(
             "What you saved is damaged",
@@ -42,6 +57,16 @@ struct RootView: View {
             isPresented: $isExporting, document: library.damaged.flatMap(DamagedFile.init), contentType: .json,
             defaultFilename: library.damaged?.lastPathComponent
         ) { _ in }
+    }
+
+    /// Goes to the camera if it was asked for from outside, once nothing would be lost by that.
+    private func scan() {
+        guard ScanRequest.shared.isWaiting, !isEditing else { return }
+        ScanRequest.shared.isWaiting = false
+        section = .scan
+        requests += 1
+        handoff = waiting
+        waiting = nil
     }
 
     private func edit(_ draft: Draft) {

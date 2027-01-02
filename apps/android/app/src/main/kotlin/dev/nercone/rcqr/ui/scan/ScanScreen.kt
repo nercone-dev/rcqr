@@ -66,6 +66,7 @@ fun ScanScreen(
         news.isAnnounced = true
         haptics.performHapticFeedback(HapticFeedbackType.Confirm)
     }
+    LaunchedEffect(model) { model.news.collect { haptics.performHapticFeedback(HapticFeedbackType.Confirm) } }
 
     Box(modifier.fillMaxSize()) {
         if (permission.isGranted) {

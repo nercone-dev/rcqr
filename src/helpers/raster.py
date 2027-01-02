@@ -37,6 +37,14 @@ class Raster:
         i = (y * self.width + x) * 3
         return self.data[i], self.data[i + 1], self.data[i + 2]
 
+    def part(self, x: int, y: int, width: int, height: int) -> "Raster":
+        """The part of the image with this size whose top left pixel is at
+        (x, y). Raises ValueError if it is empty or not inside the image."""
+        if not (0 <= x and 0 <= y and 1 <= width <= self.width - x and 1 <= height <= self.height - y):
+            raise ValueError("image data does not match its size")
+        rows = ((row * self.width + x) * 3 for row in range(y, y + height))
+        return Raster(width, height, b"".join([self.data[first:first + width * 3] for first in rows]))
+
     @staticmethod
     def luma(color: RGB) -> int:
         """Rec. 601 luma of a color, 0 to 255."""

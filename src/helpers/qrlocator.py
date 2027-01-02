@@ -31,6 +31,10 @@ class QRLocation:
         """The four corners of the symbol in pixels; raises ValueError if one is at infinity."""
         return [self.transform.apply(x, y) for x, y in ((0, 0), (self.size, 0), (0, self.size), (self.size, self.size))]
 
+    def moved(self, x: float, y: float) -> QRLocation:
+        """The same location in an image of which this one is the part that begins at (x, y)."""
+        return QRLocation(self.size, self.transform.moved(x, y), self.inverted)
+
     def mirrors(self, other: QRLocation) -> bool:
         """Whether this is the other location seen in a mirror: the same place
         with rows and columns exchanged."""

@@ -5,7 +5,6 @@ use super::warp::Warp;
 use crate::error::Error;
 use crate::helpers::{Grid, Homography, Luma, Mirrored, Point, Processor, QRCode, RGB, Raster};
 use crate::kernels::QRLocatorKernels;
-use mibri::algorithm::RunLength;
 use mibri::kernel::{Float, UInt2};
 use mibri::{Buffer, Invocation};
 
@@ -70,14 +69,13 @@ struct QRSearch {
     tile: usize,
     /// The least and the largest luma of each tile.
     ranges: Buffer<UInt2>,
-    /// Memory for some lines: one value per pixel.
+    /// The lines that are searched at once: as many that the memory stays small.
+    band: usize,
+    /// Memory for these lines, which [`QRLocatorKernels::crossings`] describes.
     dark: Buffer<u8>,
-    /// Room for as many runs: where they begin, and the value of their pixels.
     starts: Buffer<u32>,
-    values: Buffer<u8>,
-    count: Buffer<u32>,
-    /// Whether each run can begin a finder pattern.
-    fits: Buffer<u8>,
+    found: Buffer<u32>,
+    counts: Buffer<u32>,
 }
 
 impl QRSearch {
@@ -99,16 +97,15 @@ impl QRSearch {
         );
         let size = [Processor::count(tiles[0])?, Processor::count(tiles[1])?];
         processor.run(kernel, size)?;
-        // As many whole lines that the memory stays small.
-        let pixels = (QRLocatorKernels::BAND / width).clamp(1, height) * width;
+        let band = (QRLocatorKernels::BAND / width).clamp(1, height);
         Ok(QRSearch {
             tile,
             ranges,
-            dark: processor.buffer(pixels)?,
-            starts: processor.buffer(pixels)?,
-            values: processor.buffer(pixels)?,
-            count: processor.buffer(1)?,
-            fits: processor.buffer(pixels)?,
+            band,
+            dark: processor.buffer(band * QRLocatorKernels::line_length(width))?,
+            starts: processor.buffer(band * QRLocatorKernels::line_length(width))?,
+            found: processor.buffer(band * QRLocatorKernels::line_room(width) * 6)?,
+            counts: processor.buffer(band)?,
         })
     }
 }
@@ -137,6 +134,11 @@ impl QRLocation {
             *corner = self.transform.apply(corner.0, corner.1).ok()?;
         }
         Some(out)
+    }
+
+    /// The same location in an image of which this one is the part that begins at (`x`, `y`).
+    pub fn moved(&self, x: f64, y: f64) -> QRLocation {
+        QRLocation { transform: self.transform.moved(x, y), ..*self }
     }
 
     /// Whether this is the other location seen in a mirror: the same place
@@ -266,8 +268,6 @@ impl QRLocator {
     pub const MIN_HITS: u32 = 2;
     /// Side of the cells, in pixels, by which candidates are looked up.
     const CELL: i64 = 32;
-    /// The runs of pixels that the host looks through at once.
-    const RUNS: usize = 1 << 14;
     /// Smaller modules, in pixels, cannot be told apart.
     pub const MIN_MODULE: f64 = 1.0;
     /// Keep some candidates in reserve. As symbols are read, their finders
@@ -688,68 +688,45 @@ impl QRLocator {
     /// those between them, and along the column and the row through its
     /// center. They are in the order of the rows, which come with them.
     fn scan(&self, search: &QRSearch, step: usize, others: bool) -> Result<Vec<(usize, QRFinder)>, Error> {
+        let processor = Processor::shared()?;
         let width = self.luma.width();
-        let band = search.dark.len() / width;
+        let room = QRLocatorKernels::line_room(width) * 6;
+        let mut finders = Vec::new();
+        let mut counts = vec![0; search.band];
         let mut found = Vec::new();
-        let (mut starts, mut fits) = (vec![0; Self::RUNS + 5], vec![0; Self::RUNS]);
-        for lines in QRLines::of(self.luma.height(), step, others, band) {
-            let runs = self.runs(search, &lines)?;
-            // Of five runs, the last can end with the last line.
-            let end = Processor::count(lines.count * width)?;
-            for first in (0..runs.saturating_sub(4)).step_by(Self::RUNS) {
-                let count = Self::RUNS.min(runs - 4 - first);
-                let known = (count + 5).min(runs - first);
-                search.fits.slice(first..).read_into(&mut fits[..count])?;
-                let part = search.starts.slice(first..);
-                part.read_into(&mut starts[..known])?;
-                starts[known..].fill(end);
-                for i in (0..count).filter(|&i| fits[i] != 0) {
-                    let starts: [usize; 6] = std::array::from_fn(|run| starts[i + run] as usize);
-                    let line = starts[0] / width;
-                    let row = lines.row_of(line);
-                    let finder = self.finder(row, starts.map(|start| start - line * width));
-                    found.extend(finder.map(|finder| (row, finder)));
+        for lines in QRLines::of(self.luma.height(), step, others, search.band) {
+            let kernel = QRLocatorKernels::crossings(
+                self.luma.buffer()?,
+                self.limits.buffer()?,
+                Processor::count(width)?,
+                Processor::count(self.tile)?,
+                self.inverted,
+                Processor::count(lines.step)?,
+                u32::from(lines.others),
+                Processor::count(lines.first)?,
+                (Self::MIN_MODULE * 7.0) as u32 - 1,
+                &search.dark,
+                &search.starts,
+                &search.found,
+                &search.counts,
+            );
+            processor.run(kernel, Processor::count(lines.count)?)?;
+            let counts = &mut counts[..lines.count];
+            search.counts.slice(..lines.count).read_into(counts)?;
+            for (line, &count) in counts.iter().enumerate().filter(|(_, count)| **count > 0) {
+                let length = count as usize * 6;
+                // More than there is room for can only come from a device that is broken.
+                if length > room {
+                    return Err(Error::Device);
                 }
+                found.resize(length, 0);
+                search.found.slice(line * room..line * room + length).read_into(&mut found)?;
+                let row = lines.row_of(line);
+                let edges = found.as_chunks::<6>().0;
+                finders.extend(edges.iter().filter_map(|edges| Some((row, self.finder(row, edges.map(|edge| edge as usize))?))));
             }
         }
-        Ok(found)
-    }
-
-    /// Finds the runs of dark and light pixels in some lines, whose pixels
-    /// are numbered one after another. For each but the last four, `fits` gets
-    /// whether the five from it on can have the proportions of a finder pattern.
-    fn runs(&self, search: &QRSearch, lines: &QRLines) -> Result<usize, Error> {
-        let processor = Processor::shared()?;
-        let width = Processor::count(self.luma.width())?;
-        let dark = search.dark.slice(..lines.count * self.luma.width());
-        let kernel = QRLocatorKernels::darken(
-            self.luma.buffer()?,
-            self.limits.buffer()?,
-            width,
-            Processor::count(self.tile)?,
-            self.inverted,
-            Processor::count(lines.step)?,
-            u32::from(lines.others),
-            Processor::count(lines.first)?,
-            &dark,
-        );
-        let size = [Processor::count(self.columns)?, Processor::count(lines.count)?];
-        let mut commands = processor.commands();
-        commands.dispatch(kernel, size)?;
-        let (starts, values) = (&search.starts, &search.values);
-        RunLength::encode(&mut commands, &dark, starts, values, &search.count)?;
-        commands.submit()?;
-        let runs = search.count.read()?[0] as usize;
-        // More than pixels can only come from a device that is broken.
-        if runs > dark.len() {
-            return Err(Error::Device);
-        }
-        if runs < 5 {
-            return Ok(runs);
-        }
-        let kernel = QRLocatorKernels::proportions(width, (Self::MIN_MODULE * 7.0) as u32 - 1, &starts.slice(..runs), &values.slice(..runs), &search.fits);
-        processor.run(kernel, Processor::count(runs - 4)?)?;
-        Ok(runs)
+        Ok(finders)
     }
 
     /// The finder pattern in five runs of a row that begin and end before
@@ -757,13 +734,19 @@ impl QRLocator {
     /// and the row through its center have the proportions of one.
     fn finder(&self, y: usize, starts: [usize; 6]) -> Option<QRFinder> {
         let row = self.luma.row(y);
-        let limits = &self.limits[y / self.tile * self.columns..];
+        let limits = &self.limits[y / self.tile * self.columns..][..self.columns];
+        // All are often in the same tile, and a division takes as long as the rest.
+        let (mut first, mut limit) = (0, limits[0]);
         // Between the centers of two pixels, or where the row begins or ends.
         let edges = starts.map(|x| {
             if x == 0 || x >= row.len() {
                 return x as f64;
             }
-            x as f64 - 0.5 + Self::crossing(limits[x / self.tile], row[x - 1], row[x])
+            if x - first >= self.tile {
+                let column = x / self.tile;
+                (first, limit) = (column * self.tile, limits[column]);
+            }
+            x as f64 - 0.5 + Self::crossing(limit, row[x - 1], row[x])
         });
         Self::module_of(edges)?;
         let [first, _, c, d, _, last] = edges;
@@ -778,7 +761,7 @@ impl QRLocator {
     fn module_of([a, b, c, d, e, f]: [f64; 6]) -> Option<f64> {
         let runs = [b - a, c - b, d - c, e - d, f - e];
         let module = runs.iter().sum::<f64>() / 7.0;
-        let slack = module * 0.6;
+        let slack = module * QRLocatorKernels::SLACK;
         let fits = [0, 1, 3, 4].into_iter().all(|i| (runs[i] - module).abs() < slack) && (runs[2] - module * 3.0).abs() < slack * 2.0;
         (fits && module >= Self::MIN_MODULE).then_some(module)
     }
@@ -1331,7 +1314,6 @@ impl QRLocator {
         Ok(Self::finite(out.read()?))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn agreeing_kernel<T: Float>(
         &self,
         processor: &Processor,
@@ -1735,14 +1717,10 @@ impl QRLocator {
         let (under, seen) = (processor.upload(&under)?, processor.upload(&seen)?);
         let over = processor.upload(&over)?;
         let starts = processor.upload(&starts)?;
-        let mut commands = processor.commands();
         for _ in 0..Self::MIXED_ROUNDS {
-            let kernel = QRLocatorKernels::spread(&rest, &under, POINTS as u32, &colors);
-            commands.dispatch(kernel, [3, Processor::count(modules)?])?;
-            let kernel = QRLocatorKernels::remain(&seen, &colors, &over, &starts, &rest);
-            commands.dispatch(kernel, [3, count])?;
+            processor.run(QRLocatorKernels::spread(&rest, &under, POINTS as u32, &colors), [3, Processor::count(modules)?])?;
+            processor.run(QRLocatorKernels::remain(&seen, &colors, &over, &starts, &rest), [3, count])?;
         }
-        commands.submit()?;
         let colors = Processor::read_reals(&colors)?;
         Ok(Grid::from_fn(location.size, |row, column| {
             let at = ((row + 1) * across + column + 1) * 3;

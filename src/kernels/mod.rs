@@ -5,9 +5,9 @@
 //! each type has a function `rehearse` that uses each of its kernels once.
 //!
 //! Numbers with a fraction are of the type `T`: `f64` where the device has it,
-//! `f32` elsewhere. Products and sums that decide something are kept in
-//! `Language::precise`, as a processor may round both at once otherwise: so every
-//! device with `f64` gives the results of the Python implementation.
+//! `f32` elsewhere. Mibri rounds each operation once, in the order that is
+//! written, so every device with `f64` gives the results of the Python
+//! implementation.
 
 mod luma;
 mod qrcode;

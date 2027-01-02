@@ -19,9 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
@@ -50,7 +48,6 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import dev.nercone.rcqr.R
@@ -97,7 +94,6 @@ fun ResultSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun Choices(batch: ScanResult) {
     Column(Modifier.fillMaxWidth().fillMaxHeight(0.5f).verticalScroll(rememberScrollState())) {
@@ -107,20 +103,7 @@ private fun Choices(batch: ScanResult) {
             modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp).semantics { heading() },
         )
         batch.readings.forEachIndexed { index, reading ->
-            ListItem(
-                onClick = { batch.select(index) },
-                leadingContent = {
-                    Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primary) {
-                        Text((index + 1).toString(), modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-                    }
-                },
-                supportingContent = {
-                    val preview = reading.text?.let(VisibleText::of) ?: VisibleText.hex(reading.data)
-                    Text(preview.ifEmpty { stringResource(R.string.result_empty) }, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                },
-            ) {
-                Text(stringResource(if (reading.isLayered) R.string.result_rcqr else R.string.result_qr))
-            }
+            CodeItem(number = index + 1, reading) { batch.select(index) }
         }
     }
 }

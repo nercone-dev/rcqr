@@ -83,7 +83,7 @@ impl Error {
 impl From<mibri::Error> for Error {
     fn from(error: mibri::Error) -> Error {
         match error {
-            mibri::Error::OutOfMemory { .. } => Error::OutOfMemory,
+            mibri::Error::OutOfMemory(_) => Error::OutOfMemory,
             _ => Error::Device,
         }
     }

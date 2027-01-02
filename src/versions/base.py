@@ -32,6 +32,11 @@ class RCQRReading(ABC):
     def text(self) -> str:
         """The text in the symbol."""
 
+    @abstractmethod
+    def moved(self, x: float, y: float) -> RCQRReading:
+        """The same reading for an image of which the one that was read is
+        the part that begins at (x, y)."""
+
 class RCQRBase(ABC):
     """The interface every RCQR version implements.
 
@@ -52,6 +57,11 @@ class RCQRBase(ABC):
     @abstractmethod
     def read(cls, raster: Raster) -> RCQRReading:
         """Reads the symbol in an image."""
+
+    @classmethod
+    @abstractmethod
+    def read_all(cls, raster: Raster) -> Sequence[RCQRReading]:
+        """Reads all symbols in an image; none give an empty list."""
 
     @classmethod
     @abstractmethod

@@ -23,6 +23,9 @@ import androidx.camera.lifecycle.awaitInstance
 import androidx.camera.viewfinder.compose.MutableCoordinateTransformer
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -37,6 +40,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Matrix
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.LifecycleOwner
@@ -47,10 +53,11 @@ import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.awaitCancellation
 
 /**
- * The live picture of the camera, with an outline around the code in it.
+ * The live picture of the camera, with an outline around each code in it.
  *
  * The camera runs as long as this is on the screen and the application visible.
  *
+ * @param onOpen gets the code whose outline is tapped.
  * @param onCamera gets the camera once it runs, and `null` when it stops.
  * @param onProblem is told if there is no camera that can be used.
  */
@@ -58,6 +65,7 @@ import kotlinx.coroutines.awaitCancellation
 fun CameraView(
     outline: Outline?,
     reader: FrameReader,
+    onOpen: (Long) -> Unit,
     onCamera: (Camera?) -> Unit,
     onProblem: (CameraProblem) -> Unit,
     modifier: Modifier = Modifier,
@@ -115,7 +123,25 @@ fun CameraView(
         }
     }
 
-    Box(modifier) {
+    // What the gestures below need is that of the moment.
+    val currentOutline by rememberUpdatedState(outline)
+    val currentOnOpen by rememberUpdatedState(onOpen)
+    val tapping: Modifier = Modifier.pointerInput(transformer) {
+        awaitEachGesture {
+            // Before the picture, which focuses where it is tapped.
+            val down: PointerInputChange = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            val resolution: Size = request?.resolution ?: return@awaitEachGesture
+            val places: List<List<Offset>> = currentOutline?.onScreen(resolution, transformer).orEmpty()
+            // The code as it is now: when the finger is lifted, others may be in sight.
+            val id: Long = currentOutline?.ids?.getOrNull(places.indexOfFirst { down.position.isInside(it) }) ?: return@awaitEachGesture
+            val up: PointerInputChange = waitForUpOrCancellation(PointerEventPass.Initial) ?: return@awaitEachGesture
+            if ((up.position - down.position).getDistance() > viewConfiguration.touchSlop) return@awaitEachGesture
+            up.consume()
+            currentOnOpen(id)
+        }
+    }
+
+    Box(modifier.then(tapping)) {
         request?.let {
             CameraXViewfinder(
                 surfaceRequest = it,
@@ -135,12 +161,32 @@ private fun LiveOutline(outline: Outline?, resolution: Size, transformer: Mutabl
     if (outline != null) last = outline
     val opacity: Float by animateFloatAsState(if (outline != null) 1f else 0f, label = "outline")
     val color: Color = MaterialTheme.colorScheme.primary
+    val onColor: Color = MaterialTheme.colorScheme.onPrimary
+    val painter = remember { NumberPainter() }
     Canvas(Modifier.fillMaxSize()) {
-        val corners: FloatArray = last?.scaledTo(resolution.width, resolution.height) ?: return@Canvas
-        val toScreen = Matrix(transformer.transformMatrix.values.copyOf()).apply { invert() }
-        val places: List<Offset> = List(corners.size / 2) { toScreen.map(Offset(corners[it * 2], corners[it * 2 + 1])) }
-        places.chunked(4).forEach { drawOutline(it, color, opacity) }
+        val shown: Outline = last ?: return@Canvas
+        shown.onScreen(resolution, transformer).forEachIndexed { place, corners ->
+            drawOutline(corners, color, opacity)
+            val number: Int = shown.numbers.getOrNull(place) ?: return@forEachIndexed
+            if (outline != null) painter.draw(this, number, corners.reduce(Offset::plus) / 4f, color, onColor)
+        }
     }
+}
+
+/** The corners of each symbol where the picture of the camera shows them. */
+private fun Outline.onScreen(resolution: Size, transformer: MutableCoordinateTransformer): List<List<Offset>> {
+    val corners: FloatArray = scaledTo(resolution.width, resolution.height)
+    val toScreen = Matrix(transformer.transformMatrix.values.copyOf()).apply { invert() }
+    return List(corners.size / 2) { toScreen.map(Offset(corners[it * 2], corners[it * 2 + 1])) }.chunked(4)
+}
+
+/** Whether a point lies between lines around these corners. */
+private fun Offset.isInside(corners: List<Offset>): Boolean {
+    val turns: List<Float> = corners.indices.map { i ->
+        val (from: Offset, to: Offset) = corners[i] to corners[(i + 1) % corners.size]
+        (to.x - from.x) * (y - from.y) - (to.y - from.y) * (x - from.x)
+    }
+    return turns.all { it > 0 } || turns.all { it < 0 }
 }
 
 /** Tells the rotation of the display that a view is on, now and whenever it changes. */

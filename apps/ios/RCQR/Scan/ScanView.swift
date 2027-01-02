@@ -9,6 +9,10 @@ struct ScanView: View {
     let colors: PaletteColors
     /// Called with a text that is to be made a code of.
     let use: (String) -> Void
+    /// Changes when the camera is asked for from outside, whatever is open here.
+    let requests: Int
+    /// What was read while the device was locked, until it is shown.
+    @Binding var handoff: CodeHandoff?
     @Environment(\.scenePhase) private var phase
     @Environment(\.openURL) private var openURL
     @State private var scanner: Scanner = Scanner()
@@ -37,6 +41,16 @@ struct ScanView: View {
                 .toolbar { toolbar }
         }
         .onChange(of: isRunning, initial: true) { isRunning ? scanner.start() : scanner.stop() }
+        .onChange(of: requests) {
+            scanner.found = nil
+            scanner.problem = nil
+            (isChoosingPhoto, isChoosingFile) = (false, false)
+        }
+        .onChange(of: handoff, initial: true) {
+            guard let handoff else { return }
+            self.handoff = nil
+            scanner.show(handoff)
+        }
         .onChange(of: isVisible) { if !isVisible { scanner.leave() } }
         .onChange(of: phase) {
             permission = Camera.permission
@@ -59,7 +73,8 @@ struct ScanView: View {
         .fileImporter(isPresented: $isChoosingFile, allowedContentTypes: [.image]) { result in
             scanner.read { try await ImageSource.load(result.get()) }
         }
-        .sensoryFeedback(.success, trigger: scanner.found?.id) { _, id in id != nil }
+        // Codes of the camera were felt when they came in sight.
+        .sensoryFeedback(.success, trigger: scanner.found?.id) { _, id in id != nil && scanner.found?.image != nil }
         .sheet(item: $scanner.found) { found in
             ReadingSheet(readings: found.readings, selected: $scanner.selected, colors: colors) { text in
                 scanner.found = nil
@@ -133,30 +148,7 @@ struct ScanView: View {
     }
 
     private var live: some View {
-        CameraPreview(camera: scanner.camera, outlines: scanner.sights.map(\.corners),
-                      selected: scanner.found?.image == nil ? scanner.selected : nil, isRunning: scanner.state == .running)
-            .ignoresSafeArea()
-            .accessibilityElement()
-            .accessibilityLabel("Camera")
-            .overlay(alignment: .bottom) {
-                if scanner.found == nil, !scanner.isReading {
-                    Group {
-                        if !scanner.sights.isEmpty {
-                            Button("Show result") { scanner.showAgain() }
-                                .prominentAction()
-                                .controlSize(.large)
-                        } else if scanner.state == .running || isLate {
-                            Text(scanner.state == .running ? "Point the camera at a code" : "Starting the camera")
-                                .multilineTextAlignment(.center)
-                                .padding(.horizontal, 20)
-                                .padding(.vertical, 12)
-                                .foregroundStyle(.white)
-                                .background(.black.opacity(0.6), in: .capsule)
-                        }
-                    }
-                    .padding(24)
-                }
-            }
+        LiveView(scanner: scanner, isLate: isLate) { scanner.open($0) }
             .overlay { if scanner.isReading { progress } }
     }
 
@@ -209,15 +201,5 @@ struct ScanView: View {
 
     private func openSettings() {
         if let settings = URL(string: UIApplication.openSettingsURLString) { openURL(settings) }
-    }
-}
-
-private extension Camera.Trouble {
-    var text: LocalizedStringKey {
-        switch self {
-        case .inUse: "Another app is using the camera. It comes back when that app is closed."
-        case .disabled: "The camera is turned off on this device, by a setting or by whoever manages it."
-        case .failed: "The camera reports a failure. Try again, or restart the device if that does not help."
-        }
     }
 }

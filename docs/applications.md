@@ -3,10 +3,16 @@
 RCQR has applications for iOS and Android. Both do the same:
 
 - **Create** a code from a text or link, in one of the palettes of RCQR or in colors of your own, and choose the error correction level. Save it, add it to your photos, or share it as a PNG or SVG image.
-- **Scan** RCQRs and ordinary QR codes with the camera, or in an image that you choose from your photos or files. When several codes are visible, match the numbers in the picture to the previews in the list. Choose one to see its details, then go back to review another code from the same image or frame. A single code opens directly. The result tells how many modules were restored. A link is opened only when you press the button for it.
+- **Scan** RCQRs and ordinary QR codes with the camera, or in an image that you choose from your photos or files. What the camera sees is shown while you point it: an outline around each code, and a list with what they say. Nothing opens by itself. Tap a code in the list or in the picture to see its details, then go back to review another one. With several codes, the numbers in the picture are those in the list. In an image, a single code opens directly. The result tells how many modules were restored. A link is opened only when you press the button for it.
 - **Saved** codes and palettes stay until you delete them.
 
 While you put colors together, the palette editor tells whether ordinary QR code readers can be expected to read them, or whether some of them cannot ([section 4 of the specification](../spec/v1.md)).
+
+## Scanning with Camera Control (iOS)
+
+RCQR can be opened with the Camera Control of an iPhone that has one: choose it in the settings of the system, under Camera > Camera Control. Open RCQR once and allow it to use the camera before. The control *Scan* can also be added to Control Center, the Lock Screen and the Action button.
+
+While the device is locked, RCQR shows what it reads, and asks you to unlock the device when you choose a code. In the application, pressing Camera Control or a volume button opens what is in sight, and sliding on Camera Control makes the picture larger.
 
 ## What the applications do with your data
 

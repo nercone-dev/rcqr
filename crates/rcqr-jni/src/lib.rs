@@ -16,10 +16,10 @@ use bitmap::LockedBitmap;
 use error::BridgeError;
 use input::Input;
 use jni::objects::{JByteArray, JByteBuffer, JObject};
-use jni::sys::jint;
+use jni::sys::{jint, jlong};
 use jni::{EnvUnowned, errors::ThrowRuntimeExAndDefault, jni_mangle};
 use output::Output;
-use rcqr::{Error, RCQR, RCQRPalette};
+use rcqr::{Error, RCQR, RCQRPalette, RCQRTracker};
 
 /// The colors of a palette of the specification: 0 dark, 1 light, 2 vivid.
 #[jni_mangle("dev.nercone.rcqr.core.RCQRNative")]
@@ -130,13 +130,59 @@ pub fn read<'local>(mut env: EnvUnowned<'local>, _: JObject<'local>, pixels: JBy
     .resolve::<ThrowRuntimeExAndDefault>()
 }
 
+/// A tracker, which follows codes from image to image. It has to be given to
+/// `free_tracker` once, after which it means nothing.
+#[jni_mangle("dev.nercone.rcqr.core.RCQRNative")]
+pub fn new_tracker<'local>(mut env: EnvUnowned<'local>, _: JObject<'local>) -> jlong {
+    env.with_env(|_| -> Result<_, BridgeError> { Ok(Box::into_raw(Box::new(RCQRTracker::<RCQR>::default())) as jlong) }).resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[jni_mangle("dev.nercone.rcqr.core.RCQRNative")]
+pub fn free_tracker<'local>(mut env: EnvUnowned<'local>, _: JObject<'local>, tracker: jlong) {
+    env.with_env(|_| -> Result<_, BridgeError> {
+        if tracker != 0 {
+            // SAFETY: the Kotlin side gives what `new_tracker` made, once, and uses it no more.
+            drop(unsafe { Box::from_raw(tracker as *mut RCQRTracker<RCQR>) });
+        }
+        Ok(())
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+/// Reads the next image of a tracker, as `read` does.
+#[jni_mangle("dev.nercone.rcqr.core.RCQRNative")]
+pub fn track<'local>(
+    mut env: EnvUnowned<'local>,
+    _: JObject<'local>,
+    tracker: jlong,
+    pixels: JByteBuffer<'local>,
+    width: jint,
+    height: jint,
+    stride: jint,
+) -> JObject<'local> {
+    env.with_env(|env| -> Result<_, BridgeError> {
+        let size = |value: jint| usize::try_from(value).map_err(|_| BridgeError::Argument);
+        let (width, height, stride) = (size(width)?, size(height)?, size(stride)?);
+        let data = env.get_direct_buffer_address(&pixels)?;
+        let length = env.get_direct_buffer_capacity(&pixels)?;
+        // SAFETY: as in `read`.
+        let data = unsafe { std::slice::from_raw_parts(data, length) };
+        let raster = Input::raster(width, height, stride, data)?;
+        // SAFETY: it is 0, or the Kotlin side gives a tracker that was not freed, to one thread at a time.
+        let tracker = unsafe { (tracker as *mut RCQRTracker<RCQR>).as_mut() }.ok_or(BridgeError::Argument)?;
+        Output::sights(env, &tracker.update(&raster)?)
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 /// The same for the pixels of an `android.graphics.Bitmap` of the kind
 /// `ARGB_8888`, which are not copied on the way.
 #[cfg(target_os = "android")]
 #[jni_mangle("dev.nercone.rcqr.core.RCQRNative")]
 pub fn read_bitmap<'local>(mut env: EnvUnowned<'local>, _: JObject<'local>, bitmap: JObject<'local>) -> JObject<'local> {
     env.with_env(|env| -> Result<_, BridgeError> {
-        let raster = LockedBitmap::new(env, &bitmap)?.raster()?;
+        let bitmap = LockedBitmap::new(env, &bitmap)?;
+        let raster = bitmap.raster()?;
         Output::readings(env, &raster)
     })
     .resolve::<ThrowRuntimeExAndDefault>()

@@ -205,6 +205,10 @@ class RCQR1Reading(RCQRReading):
     def text(self) -> str:
         return self._code.text
 
+    def moved(self, x: float, y: float) -> RCQR1Reading:
+        location = None if self._location is None else self._location.moved(x, y)
+        return RCQR1Reading(self._code, self.references, self.restored, location)
+
 class RCQR1(RCQRBase):
     """An RCQR as defined by spec/v1.md: a QR code in front of three
     half-transparent layers, each showing the same code flipped.

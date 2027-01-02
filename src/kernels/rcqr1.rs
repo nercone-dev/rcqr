@@ -12,7 +12,7 @@ impl RCQR1Kernels {
     /// or of the layers that show dark modules behind it.
     #[kernel]
     pub fn colors(modules: &[u8], size: u32, colors: &[u8], out: &mut [u8]) {
-        let id = Global::id();
+        let id = Grid::id();
         let (row, column) = (id.y, id.x);
         let (up, left) = (size - 1 - row, size - 1 - column);
         let red = modules[row * size + left] as u32;
@@ -36,16 +36,16 @@ impl RCQR1Kernels {
 
     #[function]
     fn color(colors: &[u8], module: u32) -> Int3 {
-        int3(colors[module * 3] as i32, colors[module * 3 + 1] as i32, colors[module * 3 + 2] as i32) * 8
+        Vector3::of(colors[module * 3] as i32, colors[module * 3 + 1] as i32, colors[module * 3 + 2] as i32) * 8
     }
 
     /// The squared distance of each color to its nearest reference.
     #[kernel]
     pub fn noise(colors: &[u8], references: &[Int3], out: &mut [i32]) {
-        let i = Global::id().x;
+        let i = Grid::id().x;
         let color = RCQR1Kernels::color(colors, i);
         let mut least = 0x7FFF_FFFFi32;
-        for r in 0..9 {
+        for r in 0..9u32 {
             least = least.min(RCQR1Kernels::distance(color, references[r]));
         }
         out[i] = least;
@@ -59,7 +59,7 @@ impl RCQR1Kernels {
     /// known, and 2 for the others.
     #[kernel]
     pub fn reconcile(colors: &[u8], references: &[Int3], limit: i32, function: &[u8], size: u32, values: &mut [u8], confidence: &mut [u8]) {
-        let id = Global::id();
+        let id = Grid::id();
         let (row, column) = (id.y, id.x);
         let (up, left) = (size - 1 - row, size - 1 - column);
         // Bit 0 of a member's number exchanges left and right, bit 1 top and
@@ -109,7 +109,9 @@ impl RCQR1Kernels {
                 let green = values >> (member ^ 3) & 1;
                 let blue = values >> (member ^ 2) & 1;
                 let set = if value == 1 { 8 } else { red | green << 1 | blue << 2 };
-                cost += if first == member { costs[member * 9 + set] } else { 0 };
+                if first == member {
+                    cost += costs[member * 9 + set];
+                }
             }
             if allowed {
                 #[unroll]
@@ -134,7 +136,7 @@ impl RCQR1Kernels {
                 value = 0;
                 certainty = 255;
             } else if light != dark {
-                value = if dark < light { 1 } else { 0 };
+                value = if dark < light { 1u32 } else { 0 };
                 // Three colors that agree make a module certain.
                 let difference = (dark - light).abs() as u64;
                 certainty = (255 * difference / (3 * limit as u64)).min(255) as u32;

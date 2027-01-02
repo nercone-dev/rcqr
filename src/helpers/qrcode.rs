@@ -485,19 +485,15 @@ impl QRCode {
         let lines = processor.buffer::<u32>(count * size * 2)?;
         let areas = processor.buffer(count * size)?;
         let (side, symbols) = (Processor::count(size)?, Processor::count(count)?);
-        let mut commands = processor.commands();
-        let kernel = QRCodeKernels::line_penalties(modules, side, &lines);
-        commands.dispatch(kernel, [side * 2, symbols])?;
-        let kernel = QRCodeKernels::area_penalties(modules, side, &areas);
-        commands.dispatch(kernel, [side, symbols])?;
-        commands.submit()?;
+        processor.run(QRCodeKernels::line_penalties(modules, side, &lines), [side * 2, symbols])?;
+        processor.run(QRCodeKernels::area_penalties(modules, side, &areas), [side, symbols])?;
         let (lines, areas) = (lines.read()?, areas.read()?);
         let symbols = lines.chunks(size * 2).zip(areas.chunks(size));
         Ok(symbols
             .map(|(lines, areas)| {
                 let lines: usize = lines.iter().map(|&score| score as usize).sum();
-                let squares: usize = areas.iter().map(|area| area.x() as usize).sum();
-                let dark: usize = areas.iter().map(|area| area.y() as usize).sum();
+                let squares: usize = areas.iter().map(|area| area.x as usize).sum();
+                let dark: usize = areas.iter().map(|area| area.y as usize).sum();
                 let balance = (dark * 20).abs_diff(size * size * 10) / (size * size) * 10;
                 lines + squares + balance
             })

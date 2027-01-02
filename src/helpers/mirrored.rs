@@ -2,7 +2,7 @@ use std::ops::Deref;
 use std::sync::OnceLock;
 
 use mibri::Buffer;
-use mibri::kernel::Element;
+use mibri::kernel::KernelType;
 
 use crate::error::Error;
 use crate::helpers::Processor;
@@ -15,7 +15,7 @@ pub struct Mirrored<T> {
     buffer: OnceLock<Buffer<T>>,
 }
 
-impl<T: Element> Mirrored<T> {
+impl<T: KernelType> Mirrored<T> {
     pub fn new(data: Vec<T>) -> Mirrored<T> {
         Mirrored { data, buffer: OnceLock::new() }
     }

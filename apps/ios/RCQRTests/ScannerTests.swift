@@ -5,80 +5,98 @@ import Testing
 
 @MainActor
 struct ScannerTests {
-    private func sight(_ text: String) async throws -> Camera.Event {
+    private func sight(_ text: String, id: UInt64 = 0) async throws -> Camera.Sight {
         let symbol = try CodeSymbol(text: text, colors: .dark, errorCorrection: .medium)
         let reading = try await ImageSource.read(try symbol.png(side: 200)).readings[0]
-        return .sight([Camera.Sight(reading: reading, corners: [.zero])])
+        return Camera.Sight(id: id, reading: reading, corners: [.zero])
     }
 
-    @Test func aCodeInSightIsShownOnce() async throws {
+    @Test func nothingOpensBeforeACodeIsChosen() async throws {
         let scanner = Scanner()
-        let (first, second) = (try await sight("first"), try await sight("second"))
-        var run = scanner.begin()
-        scanner.handle(first, of: run)
-        #expect(scanner.found?.readings.first?.text == "first")
+        let (first, second) = (try await sight("first"), try await sight("second", id: 1))
+        let run = scanner.begin()
+        scanner.handle(.sight([first]), of: run)
+        #expect(scanner.found == nil && scanner.news == 1)
+        // One that comes later stands beside the first, which keeps its place.
+        scanner.handle(.sight([second, first]), of: run)
+        #expect(scanner.found == nil && scanner.news == 2)
+        #expect(scanner.codes.codes.map(\.reading.text) == ["first", "second"])
+        scanner.handle(.sight([first, second]), of: run)
+        #expect(scanner.news == 2)
+        scanner.open(scanner.codes.codes[1].id)
+        #expect(scanner.found?.readings.map(\.text) == ["first", "second"] && scanner.selected == 1)
+        // What was read stays marked behind the result, whatever still comes from the camera.
         scanner.stop()
-        // What was read stays marked behind the result.
-        #expect(!scanner.sights.isEmpty)
-        scanner.found = nil
-        run = scanner.begin()
-        scanner.handle(first, of: run)
-        #expect(scanner.found == nil)
-        scanner.showAgain()
-        #expect(scanner.found?.readings.first?.text == "first")
-        scanner.found = nil
-        scanner.handle(second, of: run)
-        #expect(scanner.found?.readings.first?.text == "second")
-    }
-
-    @Test func aFrameKeepsAllItsCodesAndMarksThemTogether() async throws {
-        let scanner = Scanner()
-        guard case .sight(let first) = try await sight("one"),
-              case .sight(let second) = try await sight("two") else { return }
-        let frame = Camera.Event.sight(first + second)
-        scanner.handle(frame, of: scanner.begin())
-        #expect(scanner.found?.readings.map(\.text) == ["one", "two"])
-        scanner.selected = 1
-        scanner.stop()
+        scanner.handle(.sight([]), of: run)
+        #expect(scanner.codes.codes.allSatisfy { $0.corners != nil })
         scanner.found = nil
         #expect(scanner.selected == nil)
-        let run = scanner.begin()
-        scanner.handle(.sight(second), of: run)
-        #expect(scanner.found == nil)
-        scanner.handle(frame, of: run)
-        scanner.showAgain()
-        #expect(scanner.found?.readings.count == 2)
+        scanner.open()
+        #expect(scanner.found?.readings.count == 2 && scanner.selected == nil)
     }
 
-    @Test func codesAreNewsAgainOnceTheyWereOutOfSight() {
-        var sightings = Sightings()
-        var news: Bool
-        let (a, b, start) = (Data([1]), Data([2]), ContinuousClock.now)
-        let short = Sightings.outOfSight / 2
-        news = sightings.see(a, at: start)
-        #expect(news)
-        // Two of them take turns, and neither is news again.
-        news = sightings.see(b, at: start + short)
-        #expect(news)
-        news = sightings.see(a, at: start + short)
-        #expect(!news)
-        news = sightings.see(b, at: start + short * 2)
-        #expect(!news)
-        news = sightings.see(a, at: start + short + Sightings.outOfSight + .milliseconds(1))
-        #expect(news)
-        // However long the camera is stopped, it gets some seconds then.
-        let later = start + .seconds(1)
-        sightings.pause(at: later)
-        sightings.resume(at: later + .seconds(100))
-        news = sightings.see(a, at: later + .seconds(102))
-        #expect(!news)
-        sightings.pause(at: later + .seconds(102))
-        sightings.resume(at: later + .seconds(200))
-        news = sightings.see(a, at: later + .seconds(200) + Sightings.pause + .milliseconds(1))
-        #expect(news)
-        sightings.forget()
-        news = sightings.see(a, at: later + .seconds(204))
-        #expect(news)
+    @Test func oneCodeIsShownWithoutAChoice() async throws {
+        let scanner = Scanner()
+        scanner.open()
+        #expect(scanner.found == nil)
+        scanner.handle(.sight([try await sight("only")]), of: scanner.begin())
+        scanner.open(scanner.codes.codes[0].id)
+        #expect(scanner.found?.readings.map(\.text) == ["only"] && scanner.selected == nil)
+    }
+
+    @Test func codesStayInTheListForAMomentButTheirOutlinesDoNot() async throws {
+        var sights = CodesInSight()
+        var isNew: Bool
+        let (a, b) = (try await sight("a"), try await sight("b", id: 1))
+        let start = ContinuousClock.now
+        isNew = sights.see([a, b], at: start)
+        #expect(isNew)
+        let blurred = start + CodesInSight.outline / 2
+        isNew = sights.see([b], at: blurred)
+        #expect(!isNew && sights.codes.allSatisfy { $0.corners != nil })
+        _ = sights.see([b], at: start + CodesInSight.outline + .milliseconds(1))
+        #expect(sights.codes.map { $0.corners == nil } == [true, false])
+        // The tracker has given it another number meanwhile.
+        let again = Camera.Sight(id: 7, reading: a.reading, corners: a.corners)
+        isNew = sights.see([again, b], at: start + CodesInSight.memory)
+        #expect(!isNew && sights.codes.map(\.reading.text) == ["a", "b"] && sights.codes[0].corners != nil)
+        // A copy beside it is another code.
+        isNew = sights.see([again, b, Camera.Sight(id: 8, reading: a.reading, corners: [])], at: start + CodesInSight.memory)
+        #expect(isNew && sights.codes.count == 3)
+        isNew = sights.see([], at: start + CodesInSight.memory * 2 + .milliseconds(1))
+        #expect(!isNew && sights.codes.isEmpty)
+    }
+
+    @Test func codesGetTimeToBeSeenAgainAfterAPause() async throws {
+        var sights = CodesInSight()
+        let (a, start) = (try await sight("a"), ContinuousClock.now)
+        _ = sights.see([a], at: start)
+        let later = start + .seconds(100)
+        sights.resume(at: later)
+        var isNew = sights.see([], at: later + CodesInSight.start)
+        #expect(!isNew && sights.codes.count == 1 && sights.codes[0].corners == nil)
+        isNew = sights.see([a], at: later + CodesInSight.start)
+        #expect(!isNew && sights.codes[0].corners != nil)
+        sights.forget()
+        isNew = sights.see([a], at: later)
+        #expect(isNew)
+    }
+
+    @Test func codesReachTheApplicationFromTheCaptureExtension() async throws {
+        let readings = [try await sight("a").reading, try await sight("b").reading]
+        let handoff = CodeHandoff(readings: readings, selected: 1)
+        let activity = try handoff.activity()
+        #expect(CodeHandoff(activity) == handoff)
+        let scanner = Scanner()
+        scanner.show(handoff)
+        #expect(scanner.found?.readings == readings && scanner.selected == 1)
+        // What comes from elsewhere can be anything.
+        #expect(CodeHandoff(try CodeHandoff(readings: readings, selected: 2).activity()) == nil)
+        #expect(CodeHandoff(try CodeHandoff(readings: [], selected: nil).activity()) == nil)
+        activity.userInfo = ["codes": Data([1])]
+        #expect(CodeHandoff(activity) == nil)
+        activity.userInfo = nil
+        #expect(CodeHandoff(activity) == nil)
     }
 
     @Test func framesOfAStoppedCameraDoNotCount() async throws {
@@ -86,8 +104,8 @@ struct ScannerTests {
         let code = try await sight("late")
         let run = scanner.begin()
         scanner.stop()
-        scanner.handle(code, of: run)
-        #expect(scanner.found == nil && scanner.sights.isEmpty)
+        scanner.handle(.sight([code]), of: run)
+        #expect(scanner.found == nil && scanner.codes.codes.isEmpty)
     }
 
     @Test func troubleWithTheCameraIsTold() {

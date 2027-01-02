@@ -12,6 +12,11 @@ pub trait RCQRReading {
     fn location(&self) -> Option<&QRLocation>;
     /// The text in the symbol.
     fn text(&self) -> Result<String, Error>;
+    /// The same reading for an image of which the one that was read is the part
+    /// that begins at (`x`, `y`).
+    fn moved(self, x: f64, y: f64) -> Self
+    where
+        Self: Sized;
 }
 
 /// The interface every RCQR version implements.
@@ -22,16 +27,18 @@ pub trait RCQRReading {
 pub trait RCQRBase: Sized {
     /// The version of the specification, as in `spec/v<VERSION>.md`.
     const VERSION: u32;
-    type Reading: RCQRReading;
+    type Reading: RCQRReading + Sized;
 
     fn from_text(text: &str) -> Result<Self, Error>;
     /// Reads the symbol in an image.
     fn read(raster: &Raster) -> Result<Self::Reading, Error>;
+    /// Reads all symbols in an image; none give an empty vector.
+    fn read_all(raster: &Raster) -> Result<Vec<Self::Reading>, Error>;
     /// Reads a symbol from the color of each of its modules.
     fn read_colors(colors: &Grid<RGB>) -> Result<Self::Reading, Error>;
     fn code(&self) -> &QRCode;
     /// The color of each module.
     fn colors(&self) -> Result<Grid<RGB>, Error>;
     fn to_svg(&self) -> String;
-    fn to_raster(&self) -> Result<Raster, Error>;
+    fn to_raster(&self) -> Result<Raster<'static>, Error>;
 }

@@ -1,7 +1,7 @@
 use std::slice;
 
 use rcqr::helpers::PixelFormat;
-use rcqr::{Error, QRErrorCorrection, RCQR, RCQR1Reading, Raster};
+use rcqr::{Error, QRErrorCorrection, RCQR, RCQR1Reading, RCQRTracker, Raster};
 
 use crate::{Bytes, Status};
 
@@ -11,7 +11,11 @@ pub struct Reading(RCQR1Reading);
 
 /// An owning collection. Individual readings borrowed from it are stable
 /// until the caller frees the entire collection.
-pub struct Readings(Vec<Reading>);
+pub struct Readings(Vec<(u64, Reading)>);
+
+/// `rcqr_tracker`
+#[derive(Debug)]
+pub struct Tracker(RCQRTracker<RCQR>);
 
 /// `rcqr_details`
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -51,7 +55,7 @@ impl TryFrom<&RCQR1Reading> for Details {
 
 /// # Safety
 /// The bytes must be readable and unchanged for this call, or pixels NULL.
-unsafe fn image(pixels: *const u8, length: usize, width: usize, height: usize, stride: usize, format: u32) -> Result<Raster, Status> {
+unsafe fn image<'a>(pixels: *const u8, length: usize, width: usize, height: usize, stride: usize, format: u32) -> Result<Raster<'a>, Status> {
     if pixels.is_null() || length > isize::MAX as usize {
         return Err(Status::InvalidArgument);
     }
@@ -91,9 +95,9 @@ pub unsafe extern "C" fn rcqr_read_all(
         }
         // SAFETY: as the caller promises.
         let raster = unsafe { image(pixels, length, width, height, stride, format) }?;
-        let readings = RCQR::read_all(&raster)?.into_iter().map(Reading).collect();
+        let readings = RCQR::read_all(&raster)?.into_iter().map(Reading);
         // SAFETY: out is not NULL, so valid.
-        unsafe { out.write(Box::into_raw(Box::new(Readings(readings)))) };
+        unsafe { out.write(Box::into_raw(Box::new(Readings((0..).zip(readings).collect())))) };
         Ok(())
     })
 }
@@ -112,7 +116,67 @@ pub unsafe extern "C" fn rcqr_readings_count(readings: *const Readings) -> usize
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rcqr_readings_get(readings: *const Readings, index: usize) -> *const Reading {
     // SAFETY: as the caller promises.
-    unsafe { readings.as_ref() }.and_then(|list| list.0.get(index)).map_or(std::ptr::null(), std::ptr::from_ref)
+    unsafe { readings.as_ref() }.and_then(|list| list.0.get(index)).map_or(std::ptr::null(), |(_, reading)| std::ptr::from_ref(reading))
+}
+
+/// # Safety
+/// `readings` is NULL or a live collection.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rcqr_readings_id(readings: *const Readings, index: usize) -> u64 {
+    // SAFETY: as the caller promises.
+    unsafe { readings.as_ref() }.and_then(|list| list.0.get(index)).map_or(u64::MAX, |(id, _)| *id)
+}
+
+/// # Safety
+/// `out` is NULL or valid for writing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rcqr_tracker_new(out: *mut *mut Tracker) -> Status {
+    Status::of(|| {
+        if out.is_null() {
+            return Err(Status::InvalidArgument);
+        }
+        // SAFETY: out is not NULL, so valid.
+        unsafe { out.write(Box::into_raw(Box::new(Tracker(RCQRTracker::default())))) };
+        Ok(())
+    })
+}
+
+/// # Safety
+/// `tracker` is NULL or a tracker that was not freed yet, and that no thread uses.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rcqr_tracker_free(tracker: *mut Tracker) {
+    if !tracker.is_null() {
+        // SAFETY: made by `rcqr_tracker_new` from a box.
+        drop(unsafe { Box::from_raw(tracker) });
+    }
+}
+
+/// # Safety
+/// As for `rcqr_read_all`. `tracker` is NULL or a tracker that no other thread uses meanwhile.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rcqr_tracker_update(
+    tracker: *mut Tracker,
+    pixels: *const u8,
+    length: usize,
+    width: usize,
+    height: usize,
+    stride: usize,
+    format: u32,
+    out: *mut *mut Readings,
+) -> Status {
+    Status::of(|| {
+        // SAFETY: as the caller promises.
+        let tracker = unsafe { tracker.as_mut() }.ok_or(Status::InvalidArgument)?;
+        if out.is_null() {
+            return Err(Status::InvalidArgument);
+        }
+        // SAFETY: as the caller promises.
+        let raster = unsafe { image(pixels, length, width, height, stride, format) }?;
+        let sights = tracker.0.update(&raster)?.into_iter().map(|sight| (sight.id, Reading(sight.reading))).collect();
+        // SAFETY: out is not NULL, so valid.
+        unsafe { out.write(Box::into_raw(Box::new(Readings(sights)))) };
+        Ok(())
+    })
 }
 
 /// # Safety

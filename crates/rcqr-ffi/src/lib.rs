@@ -10,6 +10,6 @@ mod symbol;
 
 pub use bytes::Bytes;
 pub use palette::Palette;
-pub use reading::{Details, Reading, Readings};
+pub use reading::{Details, Reading, Readings, Tracker};
 pub use status::Status;
 pub use symbol::Symbol;

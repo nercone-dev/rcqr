@@ -557,7 +557,7 @@ fn homography_maps_its_points() {
 }
 
 /// `raster` shrunk to `side` pixels, each the mean of the area it covers.
-fn shrunk(raster: &Raster, side: usize) -> Raster {
+fn shrunk(raster: &Raster, side: usize) -> Raster<'static> {
     let scale = raster.width() as f64 / side as f64;
     let overlap = |pixel: usize, place: usize| {
         let start = (pixel as f64).max(place as f64 * scale);
@@ -603,7 +603,7 @@ fn small_modules_are_read() {
 }
 
 /// `raster` with a rectangle of modules, counted from the top left of the symbol, in one color.
-fn covered(raster: &Raster, module: usize, rows: [usize; 2], columns: [usize; 2]) -> Raster {
+fn covered(raster: &Raster, module: usize, rows: [usize; 2], columns: [usize; 2]) -> Raster<'static> {
     let inside = |place: usize, [from, to]: [usize; 2]| ((from + 4) * module..(to + 4) * module).contains(&place);
     let width = raster.width();
     let data = (0..width * raster.height())

@@ -13,7 +13,8 @@ impl ReedSolomonKernels {
     pub const ORDER: u32 = 255;
     /// The room for polynomials with which kernels are compiled: enough for
     /// the check symbols of QR codes, and for any number of them.
-    pub const ROOMS: [u32; 2] = [32, 256];
+    pub const SMALL_ROOM: usize = 32;
+    pub const LARGE_ROOM: usize = 256;
 
     #[function]
     fn multiply(exp: &[u8], log: &[u8], a: u32, b: u32) -> u32 {
@@ -31,11 +32,11 @@ impl ReedSolomonKernels {
     /// The check symbols of each block. `generator` is the generator
     /// polynomial with the highest power first, without its leading 1.
     #[kernel]
-    pub fn encode(#[constant] room: u32, exp: &[u8], log: &[u8], generator: &[u8], symbols: &[u8], starts: &[u32], out: &mut [u8]) {
-        let block = Global::id().x;
+    pub fn encode<const ROOM: usize>(exp: &[u8], log: &[u8], generator: &[u8], symbols: &[u8], starts: &[u32], out: &mut [u8]) {
+        let block = Grid::id().x;
         let checks = generator.len();
         // A ring that begins at `head`, so that nothing has to move.
-        let mut rest = [0u32; room];
+        let mut rest = [0u32; ROOM];
         let mut head = 0u32;
         for at in starts[block]..starts[block + 1] {
             let factor = symbols[at] as u32 ^ rest[head];
@@ -63,8 +64,7 @@ impl ReedSolomonKernels {
     /// `limits[i]`. The corrected block goes to `out[i * width..]`, and
     /// `successes[i]` becomes 1, or 0 if it cannot be corrected.
     #[kernel]
-    pub fn decode(
-        #[constant] room: u32,
+    pub fn decode<const ROOM: usize>(
         exp: &[u8],
         log: &[u8],
         first_root: u32,
@@ -79,7 +79,7 @@ impl ReedSolomonKernels {
         out: &mut [u8],
         successes: &mut [u32],
     ) {
-        let attempt = Global::id().x;
+        let attempt = Grid::id().x;
         let block = blocks[attempt];
         let start = starts[block];
         let size = starts[block + 1] - start;
@@ -87,7 +87,7 @@ impl ReedSolomonKernels {
         let first = erased[attempt];
         let count = erased[attempt + 1] - first;
 
-        let mut syndromes = [0u32; room];
+        let mut syndromes = [0u32; ROOM];
         let mut any = 0u32;
         for i in 0..checks {
             let root = exp[(first_root + i) % 255] as u32;
@@ -112,15 +112,16 @@ impl ReedSolomonKernels {
 
         // From here on, polynomials have the lowest power first. The locator
         // starts with the erasures, and the Berlekamp-Massey algorithm goes on from it.
-        let mut current = [0u32; room];
+        let mut current = [0u32; ROOM];
         current[0] = 1;
         for e in 0..count {
             let root = exp[size - 1 - erasures[first + e]] as u32;
-            for i in (0..e + 1).rev() {
+            for back in 0..e + 1 {
+                let i = e - back;
                 current[i + 1] ^= ReedSolomonKernels::multiply(exp, log, current[i], root);
             }
         }
-        let mut previous = [0u32; room];
+        let mut previous = [0u32; ROOM];
         for i in 0..count + 1 {
             previous[i] = current[i];
         }
@@ -137,7 +138,8 @@ impl ReedSolomonKernels {
                 let grows = 2 * length <= n + count;
                 // From the top, as `previous` is replaced on the way.
                 let from = shift;
-                for i in (0..checks + 1).rev() {
+                for back in 0..checks + 1 {
+                    let i = checks - back;
                     let old = current[i];
                     let below = if i >= from { previous[i - from] } else { 0 };
                     current[i] = old ^ ReedSolomonKernels::multiply(exp, log, discrepancy, below);
@@ -161,7 +163,7 @@ impl ReedSolomonKernels {
             return;
         }
 
-        let mut evaluator = [0u32; room];
+        let mut evaluator = [0u32; ROOM];
         for i in 0..checks {
             let mut sum = 0u32;
             for j in 0..i + 1 {
@@ -175,7 +177,8 @@ impl ReedSolomonKernels {
             let inverse = exp[255 - position] as u32;
             let mut value = 0u32;
             let mut slope = 0u32;
-            for j in (0..degree + 1).rev() {
+            for back in 0..degree + 1 {
+                let j = degree - back;
                 // The derivative keeps the odd powers, each lowered by one.
                 slope = ReedSolomonKernels::multiply(exp, log, slope, inverse);
                 if j % 2 == 1 {
@@ -191,7 +194,8 @@ impl ReedSolomonKernels {
                     return;
                 }
                 let mut error = 0u32;
-                for j in (0..checks).rev() {
+                for back in 0..checks {
+                    let j = checks - 1 - back;
                     error = ReedSolomonKernels::multiply(exp, log, error, inverse) ^ evaluator[j];
                 }
                 let error = ReedSolomonKernels::divide(exp, log, error, slope);
@@ -221,14 +225,15 @@ impl ReedSolomonKernels {
 
     #[allow(dead_code)] // Only the build script calls it.
     pub fn rehearse(device: &Device) -> Result<()> {
+        Self::rehearse_with::<{ Self::SMALL_ROOM }>(device)?;
+        Self::rehearse_with::<{ Self::LARGE_ROOM }>(device)
+    }
+
+    fn rehearse_with<const ROOM: usize>(device: &Device) -> Result<()> {
         let (bytes, out) = (device.buffer::<u8>(1)?, device.buffer::<u8>(1)?);
         let (words, successes) = (device.buffer::<u32>(2)?, device.buffer::<u32>(1)?);
-        for room in Self::ROOMS {
-            let encode = Self::encode(room, &bytes, &bytes, &bytes, &bytes, &words, &out);
-            device.run(encode, 1)?;
-            let decode = Self::decode(room, &bytes, &bytes, 0, 1, 1, &bytes, &words, &words, &words, &words, &words, &out, &successes);
-            device.run(decode, 1)?;
-        }
-        Ok(())
+        device.run(Self::encode::<ROOM>(&bytes, &bytes, &bytes, &bytes, &words, &out), 1)?;
+        let decode = Self::decode::<ROOM>(&bytes, &bytes, 0, 1, 1, &bytes, &words, &words, &words, &words, &words, &out, &successes);
+        device.run(decode, 1)
     }
 }

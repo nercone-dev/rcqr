@@ -37,7 +37,7 @@ with open("photo.png", "rb") as file:
     print(RCQR.read(Raster.from_png(file.read())).text)
 ```
 
-画像内の複数のコードを読むには `RCQR.read_all(raster)` を使います。同じ内容でも場所が違えば別々の結果になります。アプリでは画像上の番号と一覧を照らし合わせて、読みたいコードを選べます。
+画像内の複数のコードを読むには `RCQR.read_all(raster)` を使います。同じ内容でも場所が違えば別々の結果になります。カメラのように続けて届く画像では、`RCQRTracker` でコードを追尾できます。アプリでは、カメラを向けている間、見えているコードの一覧が映像上の番号とともに表示されます。
 
 ## 実装
 Python(`rcqr` パッケージ)とRust(`rcqr` クレート)の2つの実装が `src` にあり、どちらも同じライブラリインターフェースとコマンドラインツールを備えています。詳しくは[docs/implementations.md](docs/implementations.md)(英語)を参照してください。Rust実装の計算には[Mibri](https://github.com/nercone-dev/mibri)を使っており、C言語からも利用できます。

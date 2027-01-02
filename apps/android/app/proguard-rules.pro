@@ -3,5 +3,5 @@
     native <methods>;
 }
 -keep class dev.nercone.rcqr.core.Reading {
-    <init>(java.lang.String, byte[], boolean, int, int, int, double[]);
+    <init>(long, java.lang.String, byte[], boolean, int, int, int, double[]);
 }

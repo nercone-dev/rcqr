@@ -11,8 +11,7 @@ pub struct Input;
 
 impl Input {
     /// An image of RGBA pixels, whose opacity is not looked at.
-    pub fn raster(width: usize, height: usize, stride: usize, data: &[u8]) -> Result<Raster, BridgeError> {
-        // Before anything is copied.
+    pub fn raster(width: usize, height: usize, stride: usize, data: &[u8]) -> Result<Raster<'_>, BridgeError> {
         let pixels = width.checked_mul(height);
         if pixels.is_none_or(|pixels| pixels > Raster::MAX_PIXELS) {
             return Err(Error::ImageTooLarge.into());

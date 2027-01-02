@@ -17,14 +17,17 @@ What `apps/ios` and `apps/android` have in common, and where they differ on purp
 | Palettes | Dark, Light, Vivid, those of the user, *Other* for the colors of a saved code that are none of these, *New*. Below them a button to edit the chosen palette or a copy of it |
 | Thumbnail of a palette | On the background, the layers over each other at half opacity where a code shows them (green top left, blue to its right, red below), and the front in the lower right |
 | Palette editor | A form with a preview that stays in sight: above it, or beside it in low windows. It has the text that is being made. Then who can read it, the name, the colors of code and background, the layers with an explanation. Each row has the name, the hexadecimal value and the color, and opens the color picker, above which the preview can be seen. Leaving with changes asks first |
-| Scan | An explanation before the camera is asked for. The picture with outlines around the codes, a hint while there is none, and *Show result* while a code is in sight whose result was closed. Photos and files as other sources |
+| Scan | An explanation before the camera is asked for. The picture with outlines around the codes, and below it a hint while there is none, or else a list of the codes in sight with what they say. It changes with the picture, and nothing opens by itself: a code opens when its row or its outline is tapped. Photos and files as other sources |
 | Result | When several codes were read, a numbered list with previews before the details. What it is (RCQR or QR code) with the number of restored modules, the text, for a link the button to open it with the server that it leads to, then copy, share, save, use in Create |
 | Saved | The newest first, with a preview, the text, the date and the level. Licenses are reached from here |
 
 Behaviour that is the same:
 
-- The camera reads a frame at most every 80 ms. It stops while a result, a picker or another screen is in front, and the last picture stays behind the result.
-- All readings of a frame are recorded together. A code is news once, and again after it was out of sight for 0.6 seconds. Codes that were in sight when the camera stopped get 3 seconds to be seen again.
+- While a code is in sight, every frame of the camera is read, so that outlines do not lag behind (`RCQRTracker`, [design.md](design.md#symbols-are-followed-from-image-to-image)). While there is none, a frame is read at most every 60 ms. It was every 80 ms always before, and outlines moved in steps. The camera stops while a result, a picker or another screen is in front, and the last picture stays behind the result.
+- An outline is gone 0.15 seconds after its code was seen last, as it would be in the wrong place. The code stays in the list for 2 seconds, so that the list does not change whenever a frame is blurred. Codes that were in sight when the camera stopped get 3 seconds to be seen again.
+- The list grows upwards: the first code is at the bottom, and stays where it is when others come. If it moved, somebody who is about to tap it would open the code that took its place. The numbers are those in the picture.
+- A code that comes in sight is felt once, and read out by screen readers. Opening it is not felt again.
+- A result has all codes that were in the list, so that one can go back from the details to the others.
 - Characters that nobody sees or that reorder others are written out (`\u{202E}`) wherever a text of unknown origin is shown: those with the Unicode property `Default_Ignorable_Code_Point`, controls, marks of direction, U+2028, U+2029 and U+2800. Joiners and variation selectors are not, as emoji, names and some scripts need them. Only complete `http` and `https` links without any of these, and without escapes in the name of the server, can be opened, and the server is shown in ASCII, as letters of other scripts can look like Latin ones.
 - *Save* keeps the same code (text, palette, level) only once, and the button says *Saved* then. From a result, it takes the palette chosen in Create and the level of the code that was read.
 - Images are read with up to 32 million pixels. Where they are transparent they are taken for white, and for black if there is no code then. The image stays behind the result, with an outline. Reading can be cancelled, and leaving the screen does so.
@@ -36,13 +39,29 @@ Behaviour that is the same:
 - The picture of the camera can be made larger with two fingers, and a tap focuses.
 - Both platforms have the same table of links in their tests (`TextTests.swift`, `LinkTest.kt`).
 
+## Camera Control (iOS)
+
+Camera Control, the Action button, Control Center and the Lock Screen can open the camera of the application. The system offers it for Camera Control only if the application [adopts LockedCameraCapture](https://developer.apple.com/documentation/avfoundation/enhancing-your-app-experience-with-the-camera-control). That takes:
+
+| | |
+|---|---|
+| `ScanIntent` | A `CameraCaptureIntent`, which has to be a part of the application and of both extensions |
+| `Controls` | The widget extension with the control that runs the intent |
+| `Capture` | The capture extension, which the system opens in the place of the application while the device is locked |
+
+- The capture extension shows the same view as the application (`LiveView`), and uses files of it: `membershipExceptions` in `project.pbxproj` has their list. It can store nothing and reach no network. What is done with a code happens in the application, to which the codes go in a `CodeHandoff` once the device is unlocked.
+- The system ends a capture extension that does not listen to the buttons of the camera (`onCameraCaptureEvent`). Pressing one opens what is in sight, and gives a warning that can be felt if there is nothing.
+- If the camera is asked for while the palette editor is open, it waits until that is closed, as changes would be lost.
+- Both extensions need the library and the texts of the application only as far as they use them. The target `RustLibrary` builds the library once for the application and the capture extension.
+- This cannot be tried in a simulator, which has neither a camera nor the button.
+
 ## Testing and releasing
 
 The applications are a part of `test.yml` and `release.yml`, like everything else here. There is no workflow of their own: a release would then not wait for their tests, nor have the APK.
 
 - [nercone-dev/workflows](https://github.com/nercone-dev/workflows) builds, tests, signs and releases both applications, and tests the C interface with `test-ffi`. The Build writes the version of the release into `app/build.gradle.kts` and `project.pbxproj`. Only the job `texts`, for `apps/strings.json`, is in `test.yml` itself.
 - Android: a release needs the secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_PASSWORD`, and the variable `ANDROID_KEY_ALIAS`. Without them it stops before anything is published. Later versions must be signed with the same key, or Android does not install them over the earlier ones.
-- iOS: a release always has an unsigned .ipa. With the secrets `IOS_CERTIFICATE_BASE64`, `IOS_CERTIFICATE_PASSWORD` and `IOS_PROVISIONING_PROFILE_BASE64` it also has a signed one, which the devices in that profile can install. Everybody who downloads that one can read the identifiers of these devices and the name of the certificate's owner in it, so set the secrets only if both may be public.
+- iOS: a release always has an unsigned .ipa. With the secrets `IOS_CERTIFICATE_BASE64`, `IOS_CERTIFICATE_PASSWORD` and `IOS_PROVISIONING_PROFILE_BASE64` it also has a signed one, which the devices in that profile can install. It needs a profile for each of `dev.nercone.rcqr`, `dev.nercone.rcqr.capture` and `dev.nercone.rcqr.controls`, in the same secret with an empty line between them. Everybody who downloads that one can read the identifiers of these devices and the name of the certificate's owner in it, so set the secrets only if both may be public.
 - The jobs for iOS run on `xcode-27`, as `macos-latest` has Xcode 26.
 
 ## Differences
@@ -57,6 +76,8 @@ Each application follows the guidelines of its system: Apple's Human Interface G
 | Sources for images | A menu in the toolbar | Buttons in a floating toolbar, with the light | Same |
 | Problems with an image, and with saving | Alerts | Snackbars for an image, dialogs for saving | iOS has nothing like a snackbar for what must be read |
 | Where *Save image* saves | In the photos | In the photos; on Android 8 and 9 in a place that the user chooses | Older versions would need access to all files |
+| Opening the camera from outside | Camera Control, the Action button, Control Center, the Lock Screen | No | Android has nothing that an application can offer for this to all devices |
+| A code whose outline is opened | Its picture is the last one of the camera | The next frame that shows it, which takes a moment | The preview of Android goes dark when the camera stops |
 | Limit for images | 32 million pixels | The same, or less if the device has little free memory | Old devices with Android have little memory |
 | What was typed but not saved, if the system ends the application | Gone | There again | Android keeps this state itself, and expects it back. iOS would write it to a file of the application, and only what the user saves is to be stored |
 | Colors of the application | Its own accent color | Those of the wallpaper, if the system has them | Same |

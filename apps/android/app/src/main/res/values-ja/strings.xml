@@ -85,7 +85,6 @@
     <string name="scan_hint">カメラをコードに向けてください</string>
     <string name="scan_torch_on">ライトをつける</string>
     <string name="scan_torch_off">ライトを消す</string>
-    <string name="scan_show_result">結果を表示</string>
     <string name="scan_reading">画像を読み取っています</string>
     <string name="scan_not_found">この画像からコードは見つかりませんでした。</string>
     <string name="scan_image_failed">この画像は開けません。</string>

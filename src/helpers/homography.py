@@ -38,6 +38,11 @@ class Homography:
         a, b, c, d, e, f, g, h, i = self.matrix
         return Homography((b, a, c, e, d, f, h, g, i))
 
+    def moved(self, x: float, y: float) -> "Homography":
+        """The map that takes each point this far from where this one takes it."""
+        a, b, c, d, e, f, g, h, i = self.matrix
+        return Homography((a + x * g, b + x * h, c + x * i, d + y * g, e + y * h, f + y * i, g, h, i))
+
     @staticmethod
     def solve(rows: List[List[float]]) -> List[float]:
         """Solves a square linear system, given as rows that end in the constant."""

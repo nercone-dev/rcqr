@@ -78,10 +78,12 @@ Text:        https://nercone.dev/
 | Colors of the modules | `colors()` | `colors()` |
 | Read an image | `RCQR1.read(raster)` | `RCQR1::read(&raster)` |
 | Read all codes in an image | `RCQR1.read_all(raster)` | `RCQR1::read_all(&raster)` |
+| Follow symbols through images | `RCQRTracker(RCQR1)`, `update(raster)` | `RCQRTracker::<RCQR1>::default()`, `update(&raster)` |
 | Read module colors | `RCQR1.read_colors(colors)` | `RCQR1::read_colors(&colors)` |
 | What was read | `text`, `code`, `layered`, `restored`, `location` | `text()`, `code()`, `layered()`, `restored()`, `location()` |
 | Image from pixels | `Raster(width, height, rgb)` | `Raster::new(width, height, rgb)` |
 | … with other formats | | `Raster::from_pixels(width, height, stride, format, data)` |
+| Part of an image | `raster.part(x, y, width, height)` | `raster.part(x, y, width, height)` |
 | PNG | `Raster.from_png(data)`, `to_png()` | `Raster::from_png(data)`, `to_png()` |
 
 An SVG image has one `path` for each layer and one for the front. In each, modules that share edges are merged into one shape; modules that only touch at a corner stay apart.
@@ -103,9 +105,23 @@ The QR code implementation (`QRCode`, `QRSegment`, `QRLocator` in `helpers`) and
 
 `location.corners()` gives the four corners in pixels. On a bent surface these describe the outline. The local sampling positions used to decode the interior can differ from the projective map through those corners.
 
+### Following symbols
+
+`RCQRTracker` is for images that come one after another, as from a camera. `update` gives the symbols in the next image, each with an `id` that stays the same for the same symbol. The whole image is only searched from time to time, and each known symbol is read where it is expected, which takes a fraction of the time of `read_all`.
+
+| Option | Default | |
+|---|---:|---|
+| `interval` | 5 | While symbols are in sight, the whole image is searched for others once in so many images |
+| `patience` | 30 | A symbol that was missing in more images than this is forgotten, and a new one if it comes back |
+| `margin` | 0.3 | How far around the expected place a symbol is looked for, in lengths of its side |
+
+In Python these are arguments of `RCQRTracker`, and in Rust fields of `RCQRTrackerOptions` for `RCQRTracker::new`. `forget()` starts anew. The C interface has `rcqr_tracker_new`, `rcqr_tracker_update` and `rcqr_readings_id`.
+
+In Rust, a `Raster` from `from_pixels` or `part` borrows its pixels and copies nothing. One that is stored has the type `Raster<'static>`, as `Raster::new`, `Raster::from_png` and `into_owned()` give it.
+
 ### The device that computes (Rust)
 
-The Rust implementation computes with [Mibri](https://github.com/nercone-dev/mibri), on up to two threads of the processor. That is the fastest device for images of any size that was measured ([.docs/design.md](../.docs/design.md#computing-with-mibri)). To use a GPU all the same, set the environment variable `MIBRI_BACKEND` to `metal`, `vulkan`, `cuda` or `hip`, or choose a device before anything else is done with the library. The program needs the crate `mibri`, too, in the major version that `rcqr` uses (2):
+The Rust implementation computes with [Mibri](https://github.com/nercone-dev/mibri), on one thread of the processor. That is the fastest device for images of any size that was measured ([.docs/design.md](../.docs/design.md#computing-with-mibri)). To use a GPU all the same, set the environment variable `MIBRI_BACKEND` to `metal`, `vulkan`, `cuda` or `hip`, or choose a device before anything else is done with the library. The program needs the crate `mibri`, too, in the major version that `rcqr` uses (3):
 
 ```rust
 use mibri::BackendKind;
@@ -114,7 +130,7 @@ use rcqr::helpers::Processor;
 Processor::open(BackendKind::Metal)?.share().ok();
 ```
 
-`Processor::options` has the options for a device of your own, such as one with a single thread for a server that reads many images at once, or one with more threads where only the time for a single image counts. The features `metal`, `vulkan`, `cuda` and `hip` bring the backends for GPUs, and are on by default; none needs anything installed to build. Leave them out with `default-features = false`.
+`Processor::options` has the options for a device of your own, such as one with more threads where only the time for a single image counts. Threads of your program that share a device take turns with it. The features `metal`, `vulkan`, `cuda` and `hip` bring the backends for GPUs, and are on by default; none needs anything installed to build. Leave them out with `default-features = false`.
 
 If the device fails or has too little memory, functions return `Error::Device` or `Error::OutOfMemory`, and `Error::Backend` if `MIBRI_BACKEND` has another value. A GPU that computes only with `f32`, as Apple's do, can give another result than the processor for an image that can barely be read.
 

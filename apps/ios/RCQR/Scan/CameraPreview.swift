@@ -1,13 +1,22 @@
 import AVFoundation
 import SwiftUI
 
-/// What the camera sees, with an outline around the code that was found.
+/// What the camera sees, with an outline around each code that was found.
 struct CameraPreview: UIViewRepresentable {
     let camera: Camera
-    let outlines: [[CGPoint]]
-    let selected: Int?
+    let outlines: [Outline]
     /// The picture has no connection to turn before the camera runs.
     let isRunning: Bool
+    /// Called with the code that was tapped.
+    let open: (CodesInSight.Code.ID) -> Void
+
+    struct Outline: Equatable {
+        let id: CodesInSight.Code.ID
+        /// What it is called in the list; `nil` if it needs no number.
+        let number: Int?
+        /// From (0, 0) to (1, 1) as the camera sees them.
+        let corners: [CGPoint]
+    }
 
     func makeUIView(context: Context) -> PreviewView {
         PreviewView(camera: camera)
@@ -15,11 +24,8 @@ struct CameraPreview: UIViewRepresentable {
 
     func updateUIView(_ view: PreviewView, context: Context) {
         if isRunning { view.rotate() }
-        if let selected, outlines.indices.contains(selected) {
-            view.show([outlines[selected]])
-        } else {
-            view.show(outlines)
-        }
+        view.open = open
+        view.show(outlines)
     }
 
     final class PreviewView: UIView {
@@ -27,7 +33,8 @@ struct CameraPreview: UIViewRepresentable {
         // A line in the accent color with a white edge, which is seen on every picture.
         private let edge: CAShapeLayer = CAShapeLayer()
         private let outline: CAShapeLayer = CAShapeLayer()
-        private var groups: [[CGPoint]] = []
+        private var outlines: [Outline] = []
+        fileprivate var open: (CodesInSight.Code.ID) -> Void = { _ in }
         private var numbers: [CATextLayer] = []
         private var coordinator: AVCaptureDevice.RotationCoordinator?
         private var observation: NSKeyValueObservation?
@@ -70,7 +77,7 @@ struct CameraPreview: UIViewRepresentable {
             edge.frame = bounds
             outline.frame = bounds
             rotate()
-            show(groups)
+            show(outlines)
         }
 
         func rotate() {
@@ -80,18 +87,16 @@ struct CameraPreview: UIViewRepresentable {
             connection.videoRotationAngle = angle
         }
 
-        /// Points are normalized as the camera sees them.
-        func show(_ groups: [[CGPoint]]) {
-            self.groups = groups
+        func show(_ outlines: [Outline]) {
+            self.outlines = outlines
             guard let preview else { return }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             defer { CATransaction.commit() }
-            let count = groups.count > 1 ? groups.count : 0
+            let count = outlines.count { $0.number != nil }
             while numbers.count > count { numbers.removeLast().removeFromSuperlayer() }
             while numbers.count < count {
                 let label = CATextLayer()
-                label.string = String(numbers.count + 1)
                 label.contentsScale = traitCollection.displayScale
                 label.foregroundColor = UIColor.white.cgColor
                 label.backgroundColor = UIColor(resource: .prominentButton).cgColor
@@ -103,17 +108,22 @@ struct CameraPreview: UIViewRepresentable {
                 numbers.append(label)
             }
             let path = CGMutablePath()
-            for (index, corners) in groups.enumerated() {
-                let points = corners.map { preview.layerPointConverted(fromCaptureDevicePoint: $0) }
+            for (index, outline) in outlines.enumerated() {
+                let points = points(of: outline, in: preview)
                 path.addLines(between: points)
                 path.closeSubpath()
-                if count > 0 {
+                if let number = outline.number, numbers.indices.contains(index) {
                     let rect = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+                    numbers[index].string = String(number)
                     numbers[index].position = CGPoint(x: rect.midX, y: rect.midY)
                 }
             }
             edge.path = path
             outline.path = path
+        }
+
+        private func points(of outline: Outline, in preview: AVCaptureVideoPreviewLayer) -> [CGPoint] {
+            outline.corners.map { preview.layerPointConverted(fromCaptureDevicePoint: $0) }
         }
 
         @objc private func pinch(_ gesture: UIPinchGestureRecognizer) {
@@ -123,7 +133,14 @@ struct CameraPreview: UIViewRepresentable {
 
         @objc private func tap(_ gesture: UITapGestureRecognizer) {
             guard let preview else { return }
-            camera.focus(at: preview.captureDevicePointConverted(fromLayerPoint: gesture.location(in: self)))
+            let place = gesture.location(in: self)
+            let tapped = outlines.first { outline in
+                let path = CGMutablePath()
+                path.addLines(between: points(of: outline, in: preview))
+                return path.contains(place)
+            }
+            if let tapped { return open(tapped.id) }
+            camera.focus(at: preview.captureDevicePointConverted(fromLayerPoint: place))
         }
     }
 }

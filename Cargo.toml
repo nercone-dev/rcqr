@@ -6,6 +6,8 @@ default-members = ["."]
 [workspace.lints.clippy]
 # Acronyms are written in capitals.
 upper_case_acronyms = "allow"
+# A kernel takes each of its buffers and sizes by itself.
+too_many_arguments = "allow"
 
 [package]
 name = "rcqr"
@@ -33,14 +35,14 @@ hip = ["mibri/hip"]
 [dependencies]
 clap = { version = "4.6.7", features = ["derive"] }
 encoding_rs = "0.8.35"
-mibri = { version = "2.0.0", default-features = false, features = ["cpu"] }
+mibri = { version = "3.1.0", default-features = false }
 png = "0.18.1"
 
 [dev-dependencies]
-mibri = { version = "2.0.0", default-features = false, features = ["cpu"] }
+mibri = { version = "3.1.0", default-features = false }
 
 [build-dependencies]
-mibri = { version = "2.0.0", default-features = false }
+mibri = { version = "3.1.0", default-features = false }
 
 # The kernels are a part of the crate, and slower than interpreted ones without optimization.
 [profile.dev]

@@ -18,11 +18,11 @@ import dev.nercone.rcqr.core.RCQRNative
 import dev.nercone.rcqr.core.RGB
 import dev.nercone.rcqr.core.Readability
 import dev.nercone.rcqr.core.Reading
+import dev.nercone.rcqr.core.Tracker
 import dev.nercone.rcqr.core.SymbolColors
 import dev.nercone.rcqr.ui.scan.PhotoReader
 import dev.nercone.rcqr.ui.scan.Still
 import dev.nercone.rcqr.ui.scan.ScanResult
-import dev.nercone.rcqr.ui.scan.Sightings
 import dev.nercone.rcqr.ui.scan.Orientation
 import dev.nercone.rcqr.ui.scan.Outline
 import java.io.File
@@ -64,9 +64,15 @@ class RCQRTest {
         val buffer = ByteBuffer.allocateDirect(pair.rowBytes * pair.height)
         pair.copyPixelsToBuffer(buffer)
         assertEquals(2, RCQR.readAll(buffer, pair.width, pair.height, pair.rowBytes).size)
-        val sightings = Sightings()
-        assertTrue(sightings.seeAll(readings, 0))
-        assertTrue(!sightings.seeAll(readings, 100))
+        val tracker = Tracker()
+        repeat(12) {
+            val seen = tracker.update(buffer, pair.width, pair.height, pair.rowBytes)
+            assertEquals(listOf(0L to "same", 1L to "same"), seen.map { it.id to it.text })
+            assertTrue(seen[1].corners[0] - seen[0].corners[0] > code.width / 2)
+        }
+        tracker.close()
+        tracker.close()
+        assertThrows(IllegalStateException::class.java) { tracker.update(buffer, pair.width, pair.height, pair.rowBytes) }
         val outline = Outline.of(readings, pair.width, pair.height)
         val result = ScanResult(readings, Still.around(pair, outline, Orientation(false, 90)))
         assertEquals(16, result.still.outline.corners.size)

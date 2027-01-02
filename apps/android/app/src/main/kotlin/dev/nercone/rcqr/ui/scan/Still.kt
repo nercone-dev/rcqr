@@ -2,7 +2,6 @@ package dev.nercone.rcqr.ui.scan
 
 import android.graphics.Bitmap
 import android.graphics.Matrix
-import android.graphics.Paint
 import android.graphics.RectF
 import androidx.camera.core.ImageProxy
 import androidx.compose.foundation.Canvas
@@ -16,9 +15,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.unit.dp
 import androidx.core.graphics.createBitmap
 import java.nio.ByteBuffer
 
@@ -39,6 +35,9 @@ class Still(
     val isMirrored: Boolean,
     val isWhole: Boolean,
 ) {
+    /** The same picture with other outlines. */
+    fun with(outline: Outline): Still = Still(bitmap, outline, rotation, isMirrored, isWhole)
+
     companion object {
         /** The longest side of the picture from an image. No screen shows much more. */
         private const val LONGEST_SIDE = 1280f
@@ -79,7 +78,7 @@ class Still(
             val corners = FloatArray(outline.corners.size) { outline.corners[it] - if (it % 2 == 0) left else top }
             upright.mapPoints(corners)
             for (i in corners.indices) corners[i] -= if (i % 2 == 0) area.left else area.top
-            return Still(part, Outline(corners, part.width, part.height), rotation = 0, isMirrored = false, isWhole = true)
+            return Still(part, Outline(corners, part.width, part.height, outline.numbers), rotation = 0, isMirrored = false, isWhole = true)
         }
     }
 }
@@ -93,12 +92,14 @@ fun StillView(still: Still, selected: Int?, modifier: Modifier = Modifier) {
         val corners = still.outline.corners
         List(corners.size / 2) { Offset(corners[it * 2], corners[it * 2 + 1]) }.chunked(4)
     }
-    val multiple = groups.size > 1
+    // Codes that the picture does not show have no outline, so the places can have gaps.
+    val places: List<Int> = still.outline.numbers.map { it - 1 }.ifEmpty { groups.indices.toList() }
+    val multiple = still.outline.numbers.isNotEmpty()
     // Crop in the coordinates of the original bitmap, before rotation or mirroring.
     val area = remember(still, selected) {
         val whole = RectF(0f, 0f, image.width.toFloat(), image.height.toFloat())
-        if (multiple && selected != null) {
-            val points = groups[selected]
+        val points: List<Offset>? = groups.getOrNull(places.indexOf(selected ?: -1))
+        if (multiple && points != null) {
             val crop = RectF(points.minOf { it.x }, points.minOf { it.y }, points.maxOf { it.x }, points.maxOf { it.y })
             val margin = maxOf(crop.width(), crop.height()) * 0.18f
             crop.inset(-margin, -margin)
@@ -107,7 +108,7 @@ fun StillView(still: Still, selected: Int?, modifier: Modifier = Modifier) {
             whole
         }
     }
-    val badge = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER } }
+    val painter = remember { NumberPainter() }
     val onColor = MaterialTheme.colorScheme.onPrimary
     Canvas(if (multiple) modifier.fillMaxSize().statusBarsPadding() else modifier.fillMaxSize()) {
         val isTurned: Boolean = still.rotation % 180 != 0
@@ -130,7 +131,7 @@ fun StillView(still: Still, selected: Int?, modifier: Modifier = Modifier) {
         }) {
             drawImage(image)
             groups.forEachIndexed { index, points ->
-                if (selected != null && index != selected) return@forEachIndexed
+                if (selected != null && places[index] != selected) return@forEachIndexed
                 drawOutline(points, color, 1f, scale)
                 if (multiple && selected == null) {
                     val at = points.reduce(Offset::plus) / 4f
@@ -139,11 +140,7 @@ fun StillView(still: Still, selected: Int?, modifier: Modifier = Modifier) {
                         rotate(-still.rotation.toFloat(), at)
                         scale(if (still.isMirrored) -1f / scale else 1f / scale, 1f / scale, at)
                     }) {
-                        drawCircle(color, 16.dp.toPx(), at)
-                        badge.textSize = 17.dp.toPx()
-                        badge.color = onColor.toArgb()
-                        val baseline = at.y - (badge.descent() + badge.ascent()) / 2
-                        drawContext.canvas.nativeCanvas.drawText((index + 1).toString(), at.x, baseline, badge)
+                        painter.draw(this, places[index] + 1, at, color, onColor)
                     }
                 }
             }

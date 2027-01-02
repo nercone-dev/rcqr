@@ -12,8 +12,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ContainedLoadingIndicator
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -38,7 +43,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -62,6 +69,7 @@ fun LiveScanner(
     modifier: Modifier = Modifier,
 ) {
     val outline: Outline? by model.outline.collectAsStateWithLifecycle()
+    val codes: List<LiveCode> by model.codes.collectAsStateWithLifecycle()
     val result: ScanResult? by model.result.collectAsStateWithLifecycle()
     val isPicking: Boolean by model.isPicking.collectAsStateWithLifecycle()
     val isReadingPhoto: Boolean by model.isReadingPhoto.collectAsStateWithLifecycle()
@@ -80,6 +88,7 @@ fun LiveScanner(
                 CameraView(
                     outline = outline,
                     reader = reader,
+                    onOpen = model::open,
                     onCamera = { camera = it },
                     onProblem = { problem = it },
                     modifier = Modifier.fillMaxSize(),
@@ -112,7 +121,7 @@ fun LiveScanner(
             DisposableEffect(Unit) { onDispose { currentOnControls(0.dp) } }
             Controls(
                 camera = camera,
-                hasCode = outline != null,
+                codes = codes,
                 model = model,
                 pickers = pickers,
                 modifier = Modifier
@@ -149,7 +158,7 @@ private fun ProblemCard(
 @Composable
 private fun Controls(
     camera: Camera?,
-    hasCode: Boolean,
+    codes: List<LiveCode>,
     model: ScanViewModel,
     pickers: ImagePickers,
     modifier: Modifier = Modifier,
@@ -159,15 +168,37 @@ private fun Controls(
         verticalArrangement = Arrangement.spacedBy(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        AnimatedVisibility(visible = hasCode) {
-            Button(onClick = model::showAgain) { Text(stringResource(R.string.scan_show_result)) }
-        }
-        AnimatedVisibility(visible = !hasCode && camera != null) { Hint() }
+        if (codes.isNotEmpty()) LiveCodes(codes, onOpen = model::open, Modifier.weight(1f, fill = false))
+        AnimatedVisibility(visible = codes.isEmpty() && camera != null) { Hint() }
         HorizontalFloatingToolbar(expanded = true) {
             IconAction(R.drawable.ic_photo_library, stringResource(R.string.scan_choose_photo), onClick = pickers.onPhoto)
             IconAction(R.drawable.ic_folder_open, stringResource(R.string.scan_choose_file), onClick = pickers.onFile)
             camera?.takeIf { it.cameraInfo.hasFlashUnit() }?.let { running ->
                 TorchButton(running, onChange = { model.isTorchWanted = it })
+            }
+        }
+    }
+}
+
+/**
+ * What the codes in sight say. Nothing opens by itself, so that all of them can
+ * be seen before one is chosen.
+ *
+ * The first one is at the bottom, where it stays when others come: nothing moves
+ * under the finger of somebody who is about to choose.
+ */
+@Composable
+private fun LiveCodes(codes: List<LiveCode>, onOpen: (Long) -> Unit, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier.widthIn(max = 560.dp).fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+        shape = MaterialTheme.shapes.extraLarge,
+        shadowElevation = 6.dp,
+    ) {
+        Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState(), reverseScrolling = true)) {
+            codes.withIndex().reversed().forEach { (place, code) ->
+                key(code.id) {
+                    CodeItem(number = if (codes.size > 1) place + 1 else null, code.reading) { onOpen(code.id) }
+                }
             }
         }
     }

@@ -20,7 +20,9 @@ final class Scanner {
     let camera: Camera = Camera()
     private(set) var state: State = .stopped
     /// What the camera sees now, or saw last if a result is shown.
-    private(set) var sights: [Camera.Sight] = []
+    private(set) var codes: CodesInSight = CodesInSight()
+    /// Counts the times that a new code came in sight.
+    private(set) var news: Int = 0
     var selected: Int?
     private(set) var isTorchOn: Bool = false
     private(set) var isReading: Bool = false
@@ -30,9 +32,6 @@ final class Scanner {
     private let clock: ContinuousClock = ContinuousClock()
     /// Each start has a number, so that what comes from an earlier one is left out.
     @ObservationIgnored private var run: Int = 0
-    /// When a code was seen last.
-    @ObservationIgnored private var seen: ContinuousClock.Instant = ContinuousClock.now
-    @ObservationIgnored private var sightings: Sightings = Sightings()
     @ObservationIgnored private var wantsTorch: Bool = false
     @ObservationIgnored private var reading: Task<Void, Never>?
 
@@ -47,10 +46,7 @@ final class Scanner {
     func stop() {
         run += 1
         if case .trouble = state {} else { state = .stopped }
-        // The last picture stays behind a result, and so does the outline in it.
-        if found == nil { sights = [] }
         isTorchOn = false
-        sightings.pause(at: clock.now)
         camera.stop()
     }
 
@@ -63,7 +59,7 @@ final class Scanner {
     func leave() {
         forgetTorch()
         cancelReading()
-        sightings.forget()
+        codes.forget()
         if case .trouble = state { state = .stopped }
     }
 
@@ -72,17 +68,29 @@ final class Scanner {
         camera.setTorch(isOn)
     }
 
-    /// Shows the result for the code in sight once more.
-    func showAgain() {
-        if !sights.isEmpty { found = Find(readings: sights.map(\.reading)) }
+    /// The codes in sight and the one of them that was chosen, if any was.
+    func handoff(_ chosen: CodesInSight.Code.ID?) -> CodeHandoff {
+        CodeHandoff(readings: codes.codes.map(\.reading), selected: codes.codes.firstIndex { $0.id == chosen })
+    }
+
+    /// Shows the result for the codes in sight: for the one that was chosen, or, if there are
+    /// several, all of them to choose from.
+    func open(_ chosen: CodesInSight.Code.ID? = nil) {
+        show(handoff(chosen))
+    }
+
+    /// The same for codes that were read elsewhere.
+    func show(_ handoff: CodeHandoff) {
+        guard !handoff.readings.isEmpty else { return }
+        found = Find(readings: handoff.readings)
+        if handoff.readings.count > 1 { selected = handoff.selected }
     }
 
     /// Begins to wait for events, and gives the number that they need.
     func begin() -> Int {
         run += 1
         state = .starting
-        sights = []
-        sightings.resume(at: clock.now)
+        codes.resume(at: clock.now)
         return run
     }
 
@@ -93,23 +101,14 @@ final class Scanner {
             state = .running
         case .trouble(let trouble):
             state = .trouble(trouble)
-            sights = []
+            codes.forget()
         case .torch(let isOn):
             isTorchOn = isOn
             wantsTorch = isOn
         case .sight(let frame):
-            guard found == nil else { return }
-            let now = clock.now
-            if !frame.isEmpty {
-                sights = frame
-                seen = now
-                // Mark all of them, even after the first new code in the frame.
-                var isNew = false
-                for sight in frame where sightings.see(sight.reading.data, at: now) { isNew = true }
-                if isNew { showAgain() }
-            } else if now - seen > Sightings.outOfSight {
-                sights = []
-            }
+            // What is behind a result stays as it is.
+            guard found == nil, !frame.isEmpty || !codes.codes.isEmpty else { return }
+            if codes.see(frame, at: clock.now) { news += 1 }
         }
     }
 
