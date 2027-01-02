@@ -28,8 +28,7 @@ struct CaptureView: View {
                     } description: {
                         Text(trouble.text)
                     } actions: {
-                        // It comes back by itself when the other app is closed.
-                        if trouble != .inUse { Button("Try again") { scanner.start() }.buttonStyle(.borderedProminent) }
+                        if !trouble.endsByItself { Button("Try again") { scanner.start() }.buttonStyle(.borderedProminent) }
                     }
                     .background(.background)
                 }
@@ -39,9 +38,8 @@ struct CaptureView: View {
 
     private func open(_ chosen: CodesInSight.Code.ID?) {
         // The system asks only once.
-        guard !isOpening else { return }
+        guard !isOpening, let handoff = scanner.handoff(chosen) else { return }
         isOpening = true
-        let handoff = scanner.handoff(chosen)
         Task {
             defer { isOpening = false }
             guard let activity = try? handoff.activity() else { return }

@@ -139,6 +139,13 @@ impl Raster<'_> {
         Raster { width, height, stride, format, source: Cow::Owned(source.into_owned()), data }
     }
 
+    /// Memory for an image, which can be too much to ask for.
+    fn reserved(size: usize) -> Result<Vec<u8>, Error> {
+        let mut data = Vec::new();
+        data.try_reserve_exact(size).map_err(|_| Error::OutOfMemory)?;
+        Ok(data)
+    }
+
     /// The pixels of each row as they came.
     fn rows(&self) -> impl Iterator<Item = &[u8]> {
         let length = self.width * self.format.samples();
@@ -160,7 +167,9 @@ impl Raster<'_> {
         if width < 1 {
             return Err(Error::ImageData);
         }
-        let mut data = background.repeat(width * width);
+        let mut data = Self::reserved(width * width * 3)?;
+        data.resize(width * width * 3, 0);
+        data.as_chunks_mut().0.fill(background);
         if colors.size() == 0 {
             return Self::new(width, width, data);
         }
@@ -224,7 +233,7 @@ impl Raster<'_> {
         let samples = self.format.samples();
         if matches!(self.format, PixelFormat::Gray | PixelFormat::GrayAlpha) {
             // The luma of a gray is that gray.
-            let mut data = Vec::with_capacity(self.width * self.height);
+            let mut data = Self::reserved(self.width * self.height)?;
             for row in self.rows() {
                 match self.format {
                     PixelFormat::Gray => data.extend_from_slice(row),
@@ -321,7 +330,8 @@ impl Raster<'_> {
             }
         }
         let size = reader.output_buffer_size().ok_or(Error::ImageTooLarge)?;
-        let mut samples = vec![0; size];
+        let mut samples = Self::reserved(size)?;
+        samples.resize(size, 0);
         let info = reader.next_frame(&mut samples).map_err(|_| Error::InvalidPNG)?;
         // The end of the image is read too, so that damage there is noticed.
         reader.finish().map_err(|_| Error::InvalidPNG)?;

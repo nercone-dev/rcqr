@@ -7,7 +7,11 @@ all-features = true
 [advisories]
 # Every RustSec advisory (vulnerabilities, unsound crates, unmaintained crates)
 # fails the job. An advisory that does not apply is ignored here by its ID,
-# with the reason beside it, rather than switched off by kind.
+# with the reason beside it, rather than switched off by kind. Without "all",
+# only the crates that this workspace names itself would count.
+unsound = "all"
+unmaintained = "all"
+yanked = "deny"
 ignore = []
 
 [licenses]

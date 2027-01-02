@@ -10,7 +10,11 @@ import java.nio.ByteBuffer
 internal object RCQRNative {
     init {
         System.loadLibrary("rcqr_jni")
+        prepare()
     }
+
+    /** Has to come before the others. */
+    private external fun prepare()
 
     external fun presetPalette(preset: Int): ByteArray
 

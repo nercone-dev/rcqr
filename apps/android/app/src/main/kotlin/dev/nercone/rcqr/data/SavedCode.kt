@@ -16,7 +16,9 @@ data class SavedCode(
     val date: Long,
     val id: String = UUID.randomUUID().toString(),
 ) {
+    val content: SymbolContent
+        get() = SymbolContent(text, palette, errorCorrection)
+
     /** Whether it is this very code, which is not kept twice. */
-    fun isFor(content: SymbolContent): Boolean =
-        text == content.text && palette == content.palette && errorCorrection == content.level
+    fun isFor(content: SymbolContent): Boolean = this.content == content
 }

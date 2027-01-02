@@ -11,6 +11,8 @@ struct CreateView: View {
     @Environment(\.horizontalSizeClass) private var widthClass
     @Environment(\.verticalSizeClass) private var heightClass
     @State private var result: Result<CodeSymbol, RCQRError>?
+    /// What the result is for. It can be a moment behind what is typed.
+    @State private var made: Draft = Draft()
     @State private var edited: CustomPalette?
     @State private var notice: Notice?
     @State private var isPhotoAccessMissing: Bool = false
@@ -118,8 +120,9 @@ struct CreateView: View {
         .padding(24)
     }
 
-    private func show(_ result: Result<CodeSymbol, RCQRError>) {
+    private func show(_ draft: Draft, _ result: Result<CodeSymbol, RCQRError>) {
         let before = problem.map { String(localized: $0) }
+        made = draft
         self.result = result
         // Why there is no code any more is said once, and not for each letter.
         if let problem, String(localized: problem) != before {
@@ -165,8 +168,8 @@ struct CreateView: View {
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
-            SaveButton(isSaved: library.contains(draft)) {
-                notice = library.attempt({ try $0.save(draft) }, success: "Added to Saved")
+            SaveButton(isSaved: library.contains(made)) {
+                notice = library.attempt({ try $0.save(made) }, success: "Added to Saved")
             }
             .disabled(symbol == nil)
         }
@@ -189,7 +192,7 @@ struct CreateView: View {
     private func share(_ symbol: CodeSymbol, as format: ExportedCode.Format, label: LocalizedStringKey) -> some View {
         ShareLink(
             item: ExportedCode(symbol: symbol, format: format),
-            preview: SharePreview(VisibleText.of(draft.text))
+            preview: SharePreview(VisibleText.of(made.text))
         ) {
             Label(label, systemImage: format == .png ? "photo" : "square.on.circle")
         }

@@ -1,5 +1,6 @@
 package dev.nercone.rcqr.ui.create
 
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -61,7 +62,11 @@ fun CreateActions(symbol: SymbolState.Ready?, model: CreateViewModel, modifier: 
                 } else {
                     // Without asking for a place, access to all files would be needed.
                     model.startSaving(content)
-                    document.launch(ImageExporter.name(ImageFormat.PNG))
+                    try {
+                        document.launch(ImageExporter.name(ImageFormat.PNG))
+                    } catch (_: ActivityNotFoundException) {
+                        model.cancelSaving()
+                    }
                 }
             },
         )

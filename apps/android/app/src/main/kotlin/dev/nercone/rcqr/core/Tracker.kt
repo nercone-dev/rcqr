@@ -14,8 +14,8 @@ import kotlin.concurrent.withLock
 class Tracker : AutoCloseable {
     private val lock = ReentrantLock()
 
-    /** 0 once it is freed. Only used under the lock. */
-    private var native: Long = RCQRNative.newTracker()
+    /** 0 before the first image, and once it is freed. Only used under the lock. */
+    private var native: Long = 0
 
     @Volatile
     private var isClosed: Boolean = false
@@ -26,7 +26,8 @@ class Tracker : AutoCloseable {
         try {
             return lock.withLock {
                 check(!isClosed) { "The tracker is closed" }
-                RCQRNative.track(native, pixels, width, height, stride).asList()
+                if (native == 0L) native = RCQRNative.newTracker()
+                RCQRNative.track(native, pixels.slice(), width, height, stride).asList()
             }
         } finally {
             if (isClosed) free()

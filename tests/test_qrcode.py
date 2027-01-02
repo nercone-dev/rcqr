@@ -217,3 +217,38 @@ def test_confidence_has_the_size_of_the_symbol() -> None:
         for read in (QRCode.decode, QRCode.decode_format, QRCode.decode_formats):
             with pytest.raises(ValueError):
                 read(modules, confidence)
+
+def test_what_was_restored_with_erasures_has_its_padding() -> None:
+    """ISO/IEC 18004 7.4.9 and 7.4.10: a terminator, zeros up to the next codeword, then EC and
+    11 in turn. Where more was restored than errors at unknown places could be, little else
+    tells that the content is right."""
+    version, level = 1, QRErrorCorrection.M
+    writer = BitWriter()
+    QRSegment.byte(b"abc").write(writer, version)
+    writer.write(0, 4)
+    start = writer.to_bytes()
+    rest = QRCode.data_codewords(version, level) - len(start)
+    standard = b"\xec\x11" * rest
+    for padding, readable in ((standard, True), (b"\0" + standard, True), (b"\x5a" * rest, False)):
+        data = start + padding[:rest]
+        clean = QRCode.draw(version, level, 0, data + QRCode.REED_SOLOMON.encode(data, 10))
+        assert QRCode.decode(clean).data == b"abc"
+        # Six codewords: with two check symbols for protection, four errors can be corrected.
+        damaged = [list(row) for row in clean]
+        confidence = [[QRCode.MAX_CONFIDENCE] * len(clean) for _ in clean]
+        for row, column in QRCode.data_positions(version)[:6 * 8]:
+            damaged[row][column] = not damaged[row][column]
+            confidence[row][column] = 0
+        if readable:
+            assert QRCode.decode(damaged, confidence).data == b"abc"
+        else:
+            with pytest.raises(ValueError):
+                QRCode.decode(damaged, confidence)
+
+def test_versions_that_do_not_exist_have_no_segments() -> None:
+    for version in (0, 41):
+        with pytest.raises(ValueError, match="version must be 1 to 40"):
+            QRSegment.byte(b"a").write(BitWriter(), version)
+        with pytest.raises(ValueError, match="version must be 1 to 40"):
+            QRSegment.read_all(b"\0", version)
+    assert [QRSegment.count_bits(QRMode.NUMERIC, version) for version in (1, 9, 10, 26, 27, 40)] == [10, 10, 12, 12, 14, 14]

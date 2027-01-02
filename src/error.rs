@@ -65,7 +65,7 @@ pub enum Error {
     ModuleSize,
     /// The image shows no symbol.
     NotFound,
-    /// The device that computes has too little memory.
+    /// The device that computes, or the program for an image, has too little memory.
     OutOfMemory,
     /// The device that computes is missing or failed.
     Device,
@@ -122,7 +122,7 @@ impl fmt::Display for Error {
             Error::Calibration => "Symbol does not show the layer colors",
             Error::ModuleSize => "Module size must be 1 or greater",
             Error::NotFound => "No symbol found",
-            Error::OutOfMemory => "The device that computes has too little memory",
+            Error::OutOfMemory => "There is too little memory",
             Error::Device => "The device that computes is missing or failed",
             Error::Backend => "MIBRI_BACKEND must be cpu, metal, vulkan, cuda or hip",
         })

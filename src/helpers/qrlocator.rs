@@ -275,6 +275,9 @@ impl QRLocator {
     pub const MAX_FINDERS: usize = Self::GROUP * Self::THRESHOLDS.len();
     const GROUP: usize = 36;
     const MAX_FAILED_WARPS: usize = 6;
+    /// The most modules that are looked at in all places where symbols may be. Images with
+    /// many symbols need less than a tenth of it, those made to be slow would take more (.docs/design.md).
+    pub const MAX_TRIED_MODULES: usize = 1 << 21;
     pub const MAX_TRIPLES: usize = 36;
     /// The most symbols of which one finder pattern is missing.
     pub const MAX_PAIRS: usize = 10;
@@ -418,7 +421,8 @@ impl QRLocator {
         let mut known: Vec<QRLocation> = Vec::new();
         let mut problem = Error::NotFound;
         let mut failed_warps = 0;
-        for pass in Self::passes(raster)? {
+        let mut tried = 0;
+        'passes: for pass in Self::passes(raster)? {
             let (mut locator, partial) = pass?;
             locator.finders.retain(|f| !occupied.iter().any(|old| old.is_near(f)));
             if locator.finders.len() < if partial { 2 } else { 3 } {
@@ -448,6 +452,10 @@ impl QRLocator {
                             continue;
                         }
                         known.push(location);
+                        tried += location.size * location.size;
+                        if tried > Self::MAX_TRIED_MODULES {
+                            break 'passes;
+                        }
                         let colors = match last.take() {
                             Some((other, colors)) if location.mirrors(&other) => Self::transpose(&colors),
                             _ => match Self::sample(raster, &location) {

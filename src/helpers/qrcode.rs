@@ -544,21 +544,41 @@ impl QRCode {
         let blocks = collect(&codewords);
         let corrected = Self::correct_all(&blocks, &collect(&certainty), checks, protection)?;
         let mut data = Vec::new();
+        let mut doubtful = false;
         for ((count, places), block) in sizes.into_iter().zip(&interleaving).zip(&corrected) {
+            let mut changes = 0;
             for (&place, &codeword) in places.iter().zip(block) {
+                changes += usize::from(codewords[place] != codeword);
                 codewords[place] = codeword;
             }
+            doubtful |= changes > checks.saturating_sub(protection) / 2;
             data.extend_from_slice(&block[..count]);
         }
         let segments = QRSegment::read_all(&data, version)?;
-        // Blocks of zeros are valid, so an area in one pattern can look like
-        // a symbol without segments. A real one is filled up with padding.
-        let padding = [0xEC, 0x11].into_iter().cycle();
-        let empty = std::iter::once(0).chain(padding).take(data.len());
-        if segments.is_empty() && !data.iter().copied().eq(empty) {
+        // Blocks of zeros are valid, so an area in one pattern can look like a symbol without
+        // segments, and with erasures, few check symbols are left to tell that a block is wrong.
+        // A real symbol is filled up with padding.
+        if (segments.is_empty() || doubtful) && !Self::is_filled(&data, &segments, version)? {
             return Err(Error::Uncorrectable);
         }
         Ok(QRCode { version, error_correction, mask, modules: Self::draw(version, error_correction, mask, &codewords)?, segments })
+    }
+
+    /// Whether the data codewords are these segments, and the rest is filled as the standard
+    /// says: with a terminator, zeros up to the next codeword, and then EC and 11 in turn. Some
+    /// encoders put a codeword of zeros before these.
+    fn is_filled(data: &[u8], segments: &[QRSegment], version: usize) -> Result<bool, Error> {
+        let mut writer = BitWriter::new();
+        for segment in segments {
+            segment.write(&mut writer, version)?;
+        }
+        let terminator = (data.len() * 8).saturating_sub(writer.len()).min(4);
+        writer.write(0, terminator as u32)?;
+        let Some(rest) = data.strip_prefix(writer.into_bytes().as_slice()) else {
+            return Ok(false);
+        };
+        let is_padding = |rest: &[u8]| rest.iter().copied().eq([0xEC, 0x11].into_iter().cycle().take(rest.len()));
+        Ok(is_padding(rest) || rest.strip_prefix(&[0]).is_some_and(is_padding))
     }
 
     /// The codewords of a symbol, and the least confidence of the modules of each.

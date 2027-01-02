@@ -3,6 +3,7 @@ package dev.nercone.rcqr
 import dev.nercone.rcqr.data.NewerLibraryException
 import dev.nercone.rcqr.data.ProviderCalls
 import dev.nercone.rcqr.data.UnreadableLibraryException
+import dev.nercone.rcqr.ui.common.Message
 import dev.nercone.rcqr.ui.common.SaveProblem
 import dev.nercone.rcqr.ui.scan.PermissionAnswer
 import java.io.IOException
@@ -48,6 +49,11 @@ class FailureTest {
         assertEquals(R.string.saved_newer, SaveProblem.text(NewerLibraryException(2)))
         assertEquals(R.string.saved_unreadable, SaveProblem.text(UnreadableLibraryException(IOException())))
         assertEquals(R.string.save_failed, SaveProblem.text(IOException()))
+        // It stays until it was read, unlike what went well.
+        for (error in listOf(NewerLibraryException(2), UnreadableLibraryException(IOException()), IOException())) {
+            assertTrue(Message(SaveProblem.text(error)).isProblem)
+        }
+        assertFalse(Message(R.string.save_done).isProblem)
     }
 
     @Test

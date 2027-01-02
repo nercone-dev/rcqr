@@ -51,6 +51,9 @@ class FrameReader(private val onFrame: (FrameReader, Frame) -> Unit) : ImageAnal
             } catch (_: RuntimeException) {
                 // The next frame may be fine.
                 return
+            } catch (_: OutOfMemoryError) {
+                // That of the picture, which is asked for again.
+                return
             }
             idle = if (frame.readings.isEmpty()) now else null
             onFrame(this, frame)

@@ -44,6 +44,43 @@ struct ScannerTests {
         #expect(scanner.found?.readings.map(\.text) == ["only"] && scanner.selected == nil)
     }
 
+    @Test func aCodeThatIsGoneOpensNoOther() async throws {
+        let scanner = Scanner()
+        scanner.handle(.sight([try await sight("here")]), of: scanner.begin())
+        scanner.open(UUID())
+        #expect(scanner.found == nil && scanner.handoff(UUID()) == nil)
+    }
+
+    /// A few kilobytes can stand for an image that takes gigabytes of memory.
+    @Test func hugeImagesAreRefused() async throws {
+        // A black PNG image with one bit per pixel.
+        func png(side: UInt32) throws -> Data {
+            func chunk(_ type: String, _ body: [UInt8]) -> [UInt8] {
+                let content = Array(type.utf8) + body
+                var crc: UInt32 = ~0
+                for byte in content {
+                    crc ^= UInt32(byte)
+                    for _ in 0 ..< 8 { crc = crc & 1 == 1 ? crc >> 1 ^ 0xEDB8_8320 : crc >> 1 }
+                }
+                return bytes(UInt32(body.count)) + content + bytes(~crc)
+            }
+            func bytes(_ value: UInt32) -> [UInt8] { withUnsafeBytes(of: value.bigEndian, Array.init) }
+            // Each row begins with the number of its filter.
+            let pixels = Data(count: Int(side) * (1 + Int(side + 7) / 8))
+            // The checksum of zeros.
+            let sum = UInt32(pixels.count % 65_521) << 16 | 1
+            let packed = [0x78, 0x9C] + Array(try (pixels as NSData).compressed(using: .zlib) as Data) + bytes(sum)
+            return Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] + chunk("IHDR", bytes(side) + bytes(side) + [1, 0, 0, 0, 0])
+                + chunk("IDAT", packed) + chunk("IEND", []))
+        }
+        // It is taken for what it is, and only its size is refused.
+        await #expect(throws: RCQRError.notFound) { try await ImageSource.read(png(side: 1_000)) }
+        let huge = try png(side: 15_000)
+        #expect(huge.count < 1 << 17)
+        await #expect(throws: RCQRError.tooLarge) { try await ImageSource.read(huge) }
+        await #expect(throws: RCQRError.tooLarge) { try await ImageSource.read(Data(count: ImageSource.maxBytes + 1)) }
+    }
+
     @Test func codesStayInTheListForAMomentButTheirOutlinesDoNot() async throws {
         var sights = CodesInSight()
         var isNew: Bool

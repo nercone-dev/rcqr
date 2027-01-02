@@ -72,6 +72,7 @@ nonisolated struct CodeReading: Codable, Equatable, Sendable {
         do throws(RCQRError) {
             return try all(image: image, paper: 1)
         } catch .notFound where ![.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo) {
+            guard !Task.isCancelled else { throw .failure }
             return try all(image: image, paper: 0)
         }
     }

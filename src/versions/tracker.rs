@@ -167,6 +167,10 @@ impl<V: RCQRBase> RCQRTracker<V> {
             return Ok(None);
         };
         let part = raster.part(x, y, width, height)?;
+        let distance = |area: &RCQRArea| {
+            let (dx, dy) = track.area.way_to(area);
+            (dx - track.motion.0).hypot(dy - track.motion.1)
+        };
         let is_it = |reading: V::Reading| {
             let reading = reading.moved(x as f64, y as f64);
             let area = RCQRArea::of(&reading)?;
@@ -179,11 +183,11 @@ impl<V: RCQRBase> RCQRTracker<V> {
             Err(e) if e.is_of_device() => return Err(e),
             Err(_) => return Ok(None),
         };
-        if first.is_some() {
+        if first.as_ref().is_some_and(|(area, _)| distance(area) < area.side() / 2.0) {
             return Ok(first);
         }
-        // Another symbol reaches into the part.
-        Ok(V::read_all(&part)?.into_iter().find_map(is_it))
+        // Another symbol reaches into the part. Of copies, the nearest to the expected place is the same.
+        Ok(V::read_all(&part)?.into_iter().filter_map(is_it).min_by(|(a, _), (b, _)| distance(a).total_cmp(&distance(b))))
     }
 
     /// Searches the whole image, for symbols that are followed and for new ones.

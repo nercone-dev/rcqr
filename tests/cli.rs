@@ -144,7 +144,9 @@ fn replaced_files_keep_what_they_are() {
     let groups = Command::new("id").arg("-G").output().unwrap();
     for group in text(&groups.stdout).split_whitespace() {
         let group = group.parse().unwrap();
-        if std::os::unix::fs::chown(&path, None, Some(group)).is_ok() {
+        // A volume that ignores ownership reports success, but the group stays what it was.
+        let changed = std::os::unix::fs::chown(&path, None, Some(group)).is_ok();
+        if changed && std::fs::metadata(&path).unwrap().gid() == group {
             let output = rcqr(&["g", "a", "-o", path.to_str().unwrap()], b"");
             assert_eq!(output.status.code(), Some(0));
             let new = std::fs::metadata(&path).unwrap();
@@ -199,6 +201,41 @@ fn failures_exit_with_1() {
         assert!(output.stdout.is_empty());
         assert_eq!(text(&output.stderr), message);
     }
+}
+
+#[test]
+fn unread_messages_change_nothing() {
+    let path = file("unread.svg");
+    let _ = std::fs::remove_file(&path);
+    for (args, expected) in
+        [(&["g", "a", "-p", "vivid", "-o", path.to_str().unwrap()][..], 0), (&["r", "missing"], 1), (&["bogus"], 2), (&["g", "a", "-o", ""], 2)]
+    {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let status = Command::new(env!("CARGO_BIN_EXE_rcqr")).args(args).stdin(Stdio::null()).stderr(writer).status().unwrap();
+        assert_eq!(status.code(), Some(expected), "{args:?}");
+    }
+    let options = RCQR1Options { palette: RCQR1Palette::VIVID, ..RCQR1Options::default() };
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), RCQR1::from_text_with("a", &options).unwrap().to_svg(4));
+}
+
+#[test]
+fn new_files_are_made_where_the_name_says() {
+    let folder = file("names");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir(&folder).unwrap();
+    for (name, expected) in [("new/.", 1), ("missing/../a.svg", 1)] {
+        let path = format!("{}/{name}", folder.display());
+        assert_eq!(rcqr(&["g", "a", "-o", &path], b"").status.code(), Some(expected), "{name}");
+    }
+    assert_eq!(rcqr(&["g", "a", "-o", ""], b"").status.code(), Some(2));
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+}
+
+#[test]
+fn messages_escape_names() {
+    let output = rcqr(&["r", "no\x1b[31m\nfile"], b"");
+    assert_eq!(text(&output.stderr), "rcqr: no\\x1b[31m\\x0afile: cannot read the file\n");
 }
 
 #[test]

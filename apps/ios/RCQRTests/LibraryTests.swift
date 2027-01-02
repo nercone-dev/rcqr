@@ -53,6 +53,37 @@ struct LibraryTests {
         #expect(Library(file: file).codes.count == 1)
     }
 
+    /// The application can end before anybody read that something is damaged.
+    @Test func damageIsToldUntilItWasRead() throws {
+        try write("broken")
+        let kept = try #require(Library(file: file).damaged)
+        let library = Library(file: file)
+        #expect(library.damaged == kept && library.failure == nil)
+        library.forgetDamage()
+        #expect(library.damaged == nil)
+        #expect(Library(file: file).damaged == nil)
+        #expect(try Data(contentsOf: kept) == Data("broken".utf8))
+    }
+
+    @Test func idsAreUnique() throws {
+        try Library(file: file).save(Draft(text: "a"))
+        let text = try String(contentsOf: file, encoding: .utf8)
+        let code = try #require(text.firstMatch(of: /"codes":\[(.*)\]/.repetitionBehavior(.reluctant))).1
+        try write(text.replacing(code, with: "\(code),\(code)"))
+        let library = Library(file: file)
+        #expect(library.codes.map(\.draft.text) == ["a", "a"] && library.failure == nil)
+        try library.remove([library.codes[0].id])
+        #expect(library.codes.count == 1)
+    }
+
+    @Test func theSameCodeIsKeptOnceAndComesFirst() throws {
+        let library = Library(file: file)
+        for text in ["a", "b", "a"] { try library.save(Draft(text: text)) }
+        #expect(library.codes.map(\.draft.text) == ["a", "b"])
+        try library.save(Draft(text: "a", errorCorrection: .high))
+        #expect(library.codes.count == 3)
+    }
+
     @Test func aFileThatCannotBeReadNowIsLeftAlone() throws {
         try Library(file: file).save(Draft(text: "a"))
         try allow(0o000, on: file)

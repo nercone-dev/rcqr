@@ -101,6 +101,7 @@
     {"id": "scan_in_use", "en": "Another app is using the camera. It comes back when that app is closed.", "ja": "ほかのアプリがカメラを使用中です。そのアプリを閉じると使えるようになります。"},
     {"id": "scan_disabled", "en": "The camera is turned off on this device, by a setting or by whoever manages it.", "ja": "この端末ではカメラが無効になっています。端末の設定か、管理者による制限をご確認ください。"},
     {"id": "scan_do_not_disturb", "en": "The camera cannot be used while Do Not Disturb is on.", "ja": "サイレントモード中はカメラを使えません。", "only": "android"},
+    {"id": "scan_overloaded", "en": "The camera is paused, as the device is too hot or too busy. It comes back by itself.", "ja": "端末の温度が高いか負荷が大きいため、カメラが一時停止しています。自動で元に戻ります。", "only": "ios"},
     {"id": "scan_failed", "en": "The camera reports a failure. Try again, or restart the device if that does not help.", "ja": "カメラで問題が発生しました。再試行しても直らない場合は、端末を再起動してください。"}
   ],
   "result": [
@@ -113,7 +114,7 @@
     {"id": "result_binary", "en": "The text cannot be read, as its character set is not supported. These are its bytes:", "ja": "対応していない文字コードのため、テキストとして読めません。内容のバイト列:"},
     {"id": "result_empty", "en": "This code is empty.", "ja": "このコードは空です。"},
     {"id": "result_open", "en": "Open link", "ja": "リンクを開く"},
-    {"id": "result_opens", "en": "Opens a page of %1$s in your browser", "ja": "ブラウザで%1$sのページを開きます"},
+    {"id": "result_opens", "en": "Opens a page of %1$s", "ja": "%1$sのページを開きます"},
     {"id": "result_no_browser", "en": "No app can open this link.", "ja": "このリンクを開けるアプリがありません。"},
     {"id": "result_use", "en": "Use in Create", "ja": "作成で使う"}
   ],

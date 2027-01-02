@@ -17,7 +17,7 @@ While the device is locked, RCQR shows what it reads, and asks you to unlock the
 ## What the applications do with your data
 
 - Everything is computed on the device. The applications do not use the network.
-- Only what you save is stored, on the device. If you have the system back up your device, it is a part of the backup; on Android only if the backup is encrypted so that nobody but you can read it. Pictures of the camera and texts that you did not save are not kept.
+- Only what you save is stored, on the device. If you have the system back up your device, it is a part of the backup; on Android only if the backup is encrypted so that nobody but you can read it. Pictures of the camera and texts that you did not save are not kept. An image that you share from Android is in the cache of the application for the other one to read, and is deleted when you next open RCQR or share something, once it is an hour old.
 - The camera is asked for when you press the button to use it. Images can be read without it.
 - An image that you choose is the only one the application sees.
 

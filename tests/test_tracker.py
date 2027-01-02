@@ -109,3 +109,11 @@ def test_parts_show_the_same_pixels() -> None:
     for x, y, width, height in [(0, 0, 0, 1), (0, 0, 1, 0), (WIDTH, 0, 1, 1), (0, HEIGHT, 1, 1), (1, 0, WIDTH, 1), (-1, 0, 2, 1)]:
         with pytest.raises(ValueError):
             whole.part(x, y, width, height)
+
+def test_copies_that_stay_keep_their_numbers_with_a_wide_margin() -> None:
+    tracker = RCQRTracker(RCQR, margin=2.0)
+    places = [(5, 40), (130, 40)]
+    for _ in range(3):
+        seen = see(tracker, [("copy", place) for place in places])
+        assert [number for number, _, _ in seen] == [0, 1]
+        assert all(is_at(place, expected) for (_, _, place), expected in zip(seen, places))

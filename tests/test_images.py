@@ -1,6 +1,11 @@
 """Images with multiple codes, perspective and local changes of scale."""
 
 import math
+import struct
+import tracemalloc
+import zlib
+
+import pytest
 
 from rcqr import RCQR, RCQR1Palette, Raster
 
@@ -62,3 +67,21 @@ def test_ordinary_qr_and_rcqr_on_a_bent_sheet() -> None:
                     data.extend((0, 0, 0) if symbol.code.modules[int(v)][int(u)] else (255, 255, 255))
     readings = RCQR.read_all(Raster(328, 656, bytes(data)))
     assert [(reading.text, reading.layered) for reading in readings] == [("warp 0", False), ("warp 1", True)]
+
+def test_chunks_of_png_images() -> None:
+    def chunk(name: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+
+    header = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+    pixels = chunk(b"IDAT", zlib.compress(b"\0\1\2\3"))
+    assert Raster.from_png(header + pixels + chunk(b"IEND", b"")).data == b"\1\2\3"
+    # "The chunk's data field is empty", and ancillary chunks can be ignored.
+    with pytest.raises(ValueError, match="invalid PNG image"):
+        Raster.from_png(header + pixels + chunk(b"IEND", b"a"))
+    many = header + chunk(b"aaAa", b"") * 100000 + pixels + chunk(b"IEND", b"")
+    tracemalloc.start()
+    try:
+        assert Raster.from_png(many).data == b"\1\2\3"
+        assert tracemalloc.get_traced_memory()[1] < 2 * len(many)
+    finally:
+        tracemalloc.stop()

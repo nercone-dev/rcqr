@@ -29,8 +29,11 @@ import dev.nercone.rcqr.ui.common.Message
 import dev.nercone.rcqr.ui.common.Messages
 import dev.nercone.rcqr.ui.common.SaveProblem
 import java.io.IOException
+import java.util.concurrent.CancellationException
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -117,13 +120,23 @@ class CreateViewModel(application: Application, private val state: SavedStateHan
         (library as? LibraryState.Loaded)?.contents?.has(content) == true
 
     /** Saves a code. Gives the text that tells why that failed, or `null`, and says nothing itself. */
-    suspend fun save(content: SymbolContent): Int? =
-        try {
-            library.update { it.withCode(content, System.currentTimeMillis()) }
-            null
-        } catch (error: IOException) {
-            SaveProblem.text(error)
+    suspend fun save(content: SymbolContent): Int? {
+        // It goes on if whoever asked for it leaves the screen.
+        val saving: Deferred<Int?> = viewModelScope.async {
+            try {
+                library.update { it.withCode(content, System.currentTimeMillis()) }
+                null
+            } catch (error: IOException) {
+                SaveProblem.text(error)
+            }
         }
+        try {
+            return saving.await()
+        } catch (error: CancellationException) {
+            viewModelScope.launch { saving.await()?.let { messages.show(Message(it)) } }
+            throw error
+        }
+    }
 
     /** Saves the code that is being made, and says how that went. */
     fun saveCurrent(content: SymbolContent) {
@@ -153,6 +166,12 @@ class CreateViewModel(application: Application, private val state: SavedStateHan
         if (place == null || text == null || palette == null || level == null) return
         val content = SymbolContent(text, Palette.of(palette), level)
         saveImage(R.string.save_image_done_elsewhere) { exporter.write(content, place) }
+    }
+
+    /** No application lets the person choose a place. */
+    fun cancelSaving() {
+        endSaving(null)
+        messages.show(Message(R.string.save_failed))
     }
 
     private fun saveImage(done: Int, save: suspend () -> Unit) {

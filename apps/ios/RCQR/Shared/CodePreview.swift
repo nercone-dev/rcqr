@@ -3,8 +3,8 @@ import SwiftUI
 /// Draws the code for a draft, computed away from the main thread.
 struct CodePreview: View {
     let draft: Draft
-    /// Called with each new result: the symbol, or why there is none.
-    var update: (Result<CodeSymbol, RCQRError>) -> Void = { _ in }
+    /// Called with each new result: the draft, and its symbol or why there is none.
+    var update: (Draft, Result<CodeSymbol, RCQRError>) -> Void = { _, _ in }
     @State private var image: CGImage?
 
     var body: some View {
@@ -21,7 +21,7 @@ struct CodePreview: View {
             let result = await Self.result(for: draft)
             guard !Task.isCancelled else { return }
             image = try? result.get().image
-            update(result.map(\.symbol))
+            update(draft, result.map(\.symbol))
         }
         .accessibilityElement()
         .accessibilityLabel("Code for: \(VisibleText.of(draft.text))")

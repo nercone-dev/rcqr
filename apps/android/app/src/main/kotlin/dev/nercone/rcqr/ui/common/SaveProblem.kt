@@ -8,6 +8,9 @@ import java.io.IOException
 
 /** What to tell when something could not be saved. */
 object SaveProblem {
+    /** All that [text] can give. */
+    val TEXTS: Set<Int> = setOf(R.string.saved_newer, R.string.saved_unreadable, R.string.save_failed)
+
     @StringRes
     fun text(error: IOException): Int = when (error) {
         is NewerLibraryException -> R.string.saved_newer

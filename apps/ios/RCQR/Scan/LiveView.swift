@@ -21,7 +21,8 @@ struct LiveView: View {
             .accessibilityElement()
             .accessibilityLabel("Camera")
             // The button of the camera, or one for the volume.
-            .onCameraCaptureEvent(isEnabled: scanner.state == .running) { event in
+            // The system ends a capture extension that does not listen to it, also while the camera starts or fails.
+            .onCameraCaptureEvent(isEnabled: scanner.state != .stopped) { event in
                 guard event.phase == .ended else { return }
                 // Without a code there is still an answer, as the button does nothing else.
                 if codes.isEmpty { misses += 1 } else { open(nil) }

@@ -24,10 +24,13 @@ struct ReadingSheet: View {
                     .navigationTitle("Choose a code (\(readings.count))")
                     .navigationBarTitleDisplayMode(.inline)
                     .navigationDestination(item: $selected) { index in
-                        ReadingView(reading: readings[index], colors: colors, use: use)
-                            .navigationTitle("Code \(index + 1) of \(readings.count)")
-                            .navigationBarTitleDisplayMode(.inline)
-                            .toolbar { done }
+                        // Other readings can take the place of these while one is shown.
+                        if readings.indices.contains(index) {
+                            ReadingView(reading: readings[index], colors: colors, use: use)
+                                .navigationTitle("Code \(index + 1) of \(readings.count)")
+                                .navigationBarTitleDisplayMode(.inline)
+                                .toolbar { done }
+                        }
                     }
                 }
             }
@@ -119,7 +122,7 @@ struct ReadingView: View {
                 }
                 .prominentAction()
                 .controlSize(.large)
-                Text("Opens a page of \(link.host) in your browser")
+                Text("Opens a page of \(link.host)")
                     .font(.footnote)
             }
         }

@@ -28,6 +28,8 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** A code that was read in an image, and the part of the image around it. */
@@ -53,7 +55,10 @@ class PhotoReader(
             throw error
         }
 
-    private suspend fun find(bytes: ByteArray): Photo? =
+    /** Reading cannot be interrupted, and two images at once would take more memory than was reckoned with. */
+    private val turn = Mutex()
+
+    private suspend fun find(bytes: ByteArray): Photo? = turn.withLock {
         withContext(Dispatchers.Default) {
             try {
                 ProviderCalls.run {
@@ -74,6 +79,7 @@ class PhotoReader(
                 throw IOException(error)
             }
         }
+    }
 
     /** The whole image, which another application may have to fetch first. Ends soon if it is given up. */
     private suspend fun load(photo: Uri): ByteArray = withContext(Dispatchers.IO) {
@@ -106,6 +112,7 @@ class PhotoReader(
             ensureActive()
             val count: Int = stream.read(buffer)
             if (count < 0) return bytes.toByteArray()
+            if (bytes.size() + count > MOST_BYTES) throw IOException("The file is too large")
             bytes.write(buffer, 0, count)
         }
     }
@@ -166,6 +173,9 @@ class PhotoReader(
     companion object {
         /** More hardly help. Counted in all, as codes in long screenshots would become too small otherwise. */
         private const val MOST_PIXELS = 32_000_000L
+
+        /** No usual image of so many pixels has more bytes, and some sources never end. */
+        private const val MOST_BYTES = 1 shl 27
 
         /** An old device can read so many, too. */
         private const val FEWEST_PIXELS = 4_000_000L

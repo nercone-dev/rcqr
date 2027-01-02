@@ -8,7 +8,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -47,9 +46,19 @@ class Library(file: File, private val dispatcher: CoroutineDispatcher = Dispatch
         }
     }
 
-    /** The person knows about the damaged file. */
-    fun forgetDamage() {
-        current.update { if (it is LibraryState.Loaded) it.copy(damaged = null) else it }
+    /** The person knows about the damaged file. The state has the next one, if there is another. */
+    suspend fun forgetDamage(): Unit = withContext(dispatcher) {
+        mutex.withLock {
+            val state: LibraryState.Loaded = current.value as? LibraryState.Loaded ?: return@withLock
+            val damaged: File = state.damaged ?: return@withLock
+            current.value = try {
+                file.markTold(damaged)
+                state.copy(damaged = file.untold())
+            } catch (_: IOException) {
+                // It is told again the next time.
+                state.copy(damaged = null)
+            }
+        }
     }
 
     /** The contents, read if they were not yet. What cannot be read is tried again each time. */
@@ -59,8 +68,8 @@ class Library(file: File, private val dispatcher: CoroutineDispatcher = Dispatch
             val bytes: ByteArray? = file.read()
             val contents: LibraryContents? = if (bytes == null) LibraryContents() else decode(bytes)
             // Only what means nothing is moved. If even that fails, it stays as it is.
-            val damaged: File? = if (contents == null) file.setAside() else null
-            val state = LibraryState.Loaded(contents ?: LibraryContents(), damaged)
+            if (contents == null) file.setAside()
+            val state = LibraryState.Loaded(contents?.withUniqueIDs() ?: LibraryContents(), file.untold())
             current.value = state
             return state.contents
         } catch (error: IOException) {

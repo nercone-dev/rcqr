@@ -9,15 +9,14 @@ import dev.nercone.rcqr.RCQRApplication
 import dev.nercone.rcqr.core.RCQR
 import dev.nercone.rcqr.core.Readability
 import dev.nercone.rcqr.data.Library
-import dev.nercone.rcqr.data.LibraryState
 import dev.nercone.rcqr.data.SavedPalette
-import dev.nercone.rcqr.data.withAt
 import dev.nercone.rcqr.ui.common.Message
 import dev.nercone.rcqr.ui.common.Messages
 import dev.nercone.rcqr.ui.common.SaveProblem
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
@@ -34,6 +33,9 @@ class PaletteEditorViewModel(
 ) : AndroidViewModel(application) {
     private val library: Library = getApplication<RCQRApplication>().library
     private val messages: Messages = getApplication<RCQRApplication>().messages
+
+    /** What saves or deletes the draft. Nothing else does meanwhile, as the draft is gone afterwards. */
+    private var writing: Job? = null
     private val saved: StateFlow<String?> = state.getStateFlow(DRAFT, null)
 
     val draft: StateFlow<PaletteDraft?> = saved
@@ -62,6 +64,7 @@ class PaletteEditorViewModel(
 
     /** Saves the draft, gives it to `onSaved` and closes the editor. */
     fun save(onSaved: (SavedPalette) -> Unit) {
+        if (writing?.isActive == true) return
         val draft: PaletteDraft = decode(saved.value) ?: return
         val name: String = draft.name.trim().ifEmpty {
             getApplication<Application>().getString(R.string.editor_name_default)
@@ -71,7 +74,7 @@ class PaletteEditorViewModel(
         } else {
             SavedPalette(name, draft.palette, draft.id)
         }
-        viewModelScope.launch {
+        writing = viewModelScope.launch {
             try {
                 library.update { it.withPalette(palette) }
                 onSaved(palette)
@@ -84,15 +87,19 @@ class PaletteEditorViewModel(
 
     /** Deletes the palette that is edited and closes the editor. */
     fun delete() {
+        if (writing?.isActive == true) return
         val id: String = decode(saved.value)?.id ?: return
-        val palettes: List<SavedPalette> = (library.state.value as? LibraryState.Loaded)?.contents?.palettes ?: return
-        val place: Int = palettes.indexOfFirst { it.id == id }
-        val palette: SavedPalette = palettes.getOrNull(place) ?: return
-        viewModelScope.launch {
+        writing = viewModelScope.launch {
             try {
-                library.update { it.copy(palettes = it.palettes - palette) }
+                var deleted: IndexedValue<SavedPalette>? = null
+                library.update { contents ->
+                    deleted = contents.palettes.withIndex().firstOrNull { it.value.id == id }
+                    contents.withoutPalette(id)
+                }
                 close()
-                messages.show(Message(R.string.editor_deleted, palette.name, onUndo = { restore(palette, place) }))
+                deleted?.let { (place: Int, palette: SavedPalette) ->
+                    messages.show(Message(R.string.editor_deleted, palette.name, onUndo = { restore(palette, place) }))
+                }
             } catch (error: IOException) {
                 messages.show(Message(SaveProblem.text(error)))
             }
@@ -102,7 +109,7 @@ class PaletteEditorViewModel(
     private fun restore(palette: SavedPalette, place: Int) {
         viewModelScope.launch {
             try {
-                library.update { it.copy(palettes = it.palettes.withAt(place, palette)) }
+                library.update { it.withPaletteAgain(place, palette) }
             } catch (error: IOException) {
                 messages.show(Message(SaveProblem.text(error)))
             }

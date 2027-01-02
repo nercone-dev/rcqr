@@ -50,7 +50,8 @@ impl ReedSolomon {
             i += 1;
         }
         assert!(value == 1);
-        ReedSolomon { exp, log, first_root }
+        // The powers repeat, and sums of this one must not overflow.
+        ReedSolomon { exp, log, first_root: first_root % Self::ORDER }
     }
 
     pub fn multiply(&self, a: u8, b: u8) -> u8 {

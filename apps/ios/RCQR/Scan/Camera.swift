@@ -29,7 +29,12 @@ nonisolated final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         case inUse
         /// A restriction of the device forbids it.
         case disabled
+        /// The device is too hot or too busy.
+        case overloaded
         case failed
+
+        /// Whether the system gives the camera back as soon as that is over.
+        var endsByItself: Bool { self == .inUse || self == .overloaded }
     }
 
     /// A function held directly in a generic type such as `Mutex` is wrapped once more each time
@@ -124,7 +129,7 @@ nonisolated final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDe
         }
     }
 
-    /// Focuses on a place from (0, 0) to (1, 1) as the camera sees it, until the picture changes.
+    /// Focuses on a place from (0, 0) to (1, 1) as the camera sees it, until the next one.
     func focus(at place: CGPoint) {
         control.async { [self] in
             guard let device, isConfigured, (try? device.lockForConfiguration()) != nil else { return }
@@ -152,6 +157,8 @@ nonisolated final class Camera: NSObject, AVCaptureVideoDataOutputSampleBufferDe
             break
         case .videoDeviceInUseByAnotherClient, .videoDeviceNotAvailableWithMultipleForegroundApps:
             send(.trouble(.inUse))
+        case .videoDeviceNotAvailableDueToSystemPressure:
+            send(.trouble(.overloaded))
         default:
             send(.trouble(.failed))
         }

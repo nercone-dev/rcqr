@@ -6,9 +6,12 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.res.AssetFileDescriptor
 import android.database.Cursor
+import android.database.MatrixCursor
 import android.net.Uri
+import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
@@ -67,6 +70,28 @@ class ProviderTest {
             assertThrows(IOException::class.java) { runBlocking { exporter.addToPhotos(content) } }
             assertEquals(1, provider.deleted.size)
             assertThrows(IOException::class.java) { runBlocking { exporter.write(content, Uri.parse("content://a/document/1")) } }
+        }
+    }
+
+    /** The person can choose an image that is there already to be written over. */
+    @Test
+    fun onlyNewDocumentsAreDeleted() {
+        for ((size: Long?, deletions: Int) in listOf(0L to 1, 5L to 0, null to 0)) {
+            var calls = 0
+            val provider = object : Provider() {
+                override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? = throw SecurityException()
+
+                override fun query(uri: Uri, a: Array<out String>?, b: String?, c: Array<out String>?, d: String?): Cursor =
+                    MatrixCursor(arrayOf(OpenableColumns.SIZE)).apply { addRow(arrayOf(size)) }
+
+                override fun call(authority: String, method: String, argument: String?, extras: Bundle?): Bundle? {
+                    if (method == "android:deleteDocument") calls++
+                    return Bundle()
+                }
+            }
+            val exporter = ImageExporter(context, ContentResolver.wrap(provider))
+            assertThrows(IOException::class.java) { runBlocking { exporter.write(content, Uri.parse("content://a/document/1")) } }
+            assertEquals(deletions, calls)
         }
     }
 

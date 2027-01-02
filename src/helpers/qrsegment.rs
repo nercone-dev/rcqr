@@ -1,7 +1,7 @@
 use encoding_rs::SHIFT_JIS;
 
 use crate::error::Error;
-use crate::helpers::{BitReader, BitWriter};
+use crate::helpers::{BitReader, BitWriter, QRCode};
 
 /// The kind of a segment; the value is its mode indicator.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -30,7 +30,7 @@ impl QRMode {
     }
 
     /// The bits of the character count in a symbol of `version`, for the
-    /// modes that have one.
+    /// modes that have one. `None` for other modes, and for a version that does not exist.
     pub fn count_bits(self, version: usize) -> Option<u32> {
         let widths = match self {
             QRMode::Numeric => [10, 12, 14],
@@ -40,9 +40,10 @@ impl QRMode {
             _ => return None,
         };
         Some(match version {
-            0..=9 => widths[0],
+            1..=9 => widths[0],
             10..=26 => widths[1],
-            _ => widths[2],
+            27..=40 => widths[2],
+            _ => return None,
         })
     }
 }
@@ -180,6 +181,7 @@ impl QRSegment {
 
     /// Appends the segment in the form it has in a symbol of `version`.
     pub fn write(&self, out: &mut BitWriter, version: usize) -> Result<(), Error> {
+        QRCode::size_of(version)?;
         out.write(self.mode.indicator(), 4)?;
         if let Some(width) = self.mode.count_bits(version) {
             let count = u32::try_from(self.count()).map_err(|_| Error::Capacity)?;
@@ -231,6 +233,7 @@ impl QRSegment {
 
     /// Reads the segments in the data codewords of a symbol of `version`.
     pub fn read_all(data: &[u8], version: usize) -> Result<Vec<QRSegment>, Error> {
+        QRCode::size_of(version)?;
         let mut reader = BitReader::new(data);
         let mut segments = Vec::new();
         while reader.remaining() >= 4 {
@@ -246,6 +249,7 @@ impl QRSegment {
 
     /// Reads one segment whose mode indicator has been read.
     pub fn read(reader: &mut BitReader<'_>, mode: QRMode, version: usize) -> Result<QRSegment, Error> {
+        QRCode::size_of(version)?;
         let mut count = match mode.count_bits(version) {
             Some(width) => reader.read(width)?,
             None => 0,

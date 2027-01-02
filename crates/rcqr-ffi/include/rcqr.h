@@ -31,7 +31,8 @@ typedef enum rcqr_status {
     RCQR_TOO_LARGE = 5,
     /* The text of a symbol is in a character set that is not supported, or invalid in it. */
     RCQR_TEXT = 6,
-    /* There is too little memory. */
+    /* There is too little memory for an image, or the device that computes has too little.
+     * Where memory for less than that runs out, the program ends, as Rust does then. */
     RCQR_OUT_OF_MEMORY = 7,
     /* A failure that no input should cause. */
     RCQR_INTERNAL = 8

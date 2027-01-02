@@ -95,6 +95,9 @@ class QRLocator:
     GROUP: ClassVar[int] = 36
     MAX_FINDERS: ClassVar[int] = GROUP * len(THRESHOLDS)
     MAX_FAILED_WARPS: ClassVar[int] = 6
+    # The most modules that are looked at in all places where symbols may be. Images with
+    # many symbols need less than a tenth of it, those made to be slow would take more (.docs/design.md).
+    MAX_TRIED_MODULES: ClassVar[int] = 1 << 21
     MAX_TRIPLES: ClassVar[int] = 36
     # The most symbols of which one finder pattern is missing.
     MAX_PAIRS: ClassVar[int] = 10
@@ -477,7 +480,7 @@ class QRLocator:
         readings: List[T] = []
         known: List[QRLocation] = []
         occupied: List[QRFinder] = []
-        failed_warps = 0
+        failed_warps = tried = counted = 0
         problem = "No symbol found"
         for locator, partial in cls.passes(raster):
             locator.finders = [f for f in locator.finders if not any(old.is_near(f) for old in occupied)]
@@ -485,6 +488,12 @@ class QRLocator:
                 if any(old.is_near(f) for f in triple for old in occupied):
                     continue
                 for location, colors in locator.samples(raster, triple, partial, known):
+                    tried += sum(place.size ** 2 for place in known[counted:])
+                    counted = len(known)
+                    if tried > cls.MAX_TRIED_MODULES:
+                        if not multiple:
+                            raise ValueError(problem)
+                        return readings
                     try:
                         reading = decode(colors, location)
                     except ValueError as error:
@@ -496,9 +505,13 @@ class QRLocator:
                         continue
                     try:
                         bent = locator.bent(raster, *triple)
-                        if bent is None:
-                            continue
-                        location, colors = bent
+                    except ValueError:
+                        # No symbol has finder patterns like these.
+                        continue
+                    if bent is None:
+                        continue
+                    location, colors = bent
+                    try:
                         try:
                             reading = decode(colors, location)
                         except ValueError:

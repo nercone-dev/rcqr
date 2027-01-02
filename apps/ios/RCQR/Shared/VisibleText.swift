@@ -33,12 +33,13 @@ nonisolated enum VisibleText {
         if isSelectorOrJoiner(scalar) { return false }
         switch scalar {
         case "\n", "\t": return false
-        // Separators of lines and paragraphs, marks of direction, and an empty pattern of Braille.
+        // Separators of lines and paragraphs, marks of direction, annotations, and an empty pattern of Braille.
         case "\u{2028}", "\u{2029}", "\u{200E}", "\u{200F}", "\u{061C}", "\u{2800}": return true
         default:
             let properties = scalar.properties
             return properties.generalCategory == .control || properties.isDefaultIgnorableCodePoint
                 || (0x202A ... 0x202E).contains(scalar.value) || (0x2066 ... 0x2069).contains(scalar.value)
+                || (0xFFF9 ... 0xFFFB).contains(scalar.value)
         }
     }
 }

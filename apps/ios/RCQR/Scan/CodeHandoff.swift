@@ -5,6 +5,9 @@ import LockedCameraCapture
 nonisolated struct CodeHandoff: Codable, Equatable {
     private static let key: String = "codes"
 
+    /// What has reached the application, for the window that shows it.
+    @MainActor static var waiting: CodeHandoff?
+
     let readings: [CodeReading]
     /// The place of the one that was chosen.
     let selected: Int?

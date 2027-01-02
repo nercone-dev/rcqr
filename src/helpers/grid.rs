@@ -8,15 +8,26 @@ pub struct Grid<T> {
 }
 
 impl<T: Clone> Grid<T> {
+    /// # Panics
+    ///
+    /// If so many cells cannot be counted.
     pub fn new(size: usize, value: T) -> Grid<T> {
-        Grid { size, cells: vec![value; size * size] }
+        Grid { size, cells: vec![value; Self::count(size)] }
     }
 }
 
 impl<T> Grid<T> {
+    fn count(size: usize) -> usize {
+        size.checked_mul(size).expect("the grid is too large")
+    }
+
     /// A table whose cell at `(row, column)` is `cell(row, column)`.
+    ///
+    /// # Panics
+    ///
+    /// If so many cells cannot be counted.
     pub fn from_fn(size: usize, mut cell: impl FnMut(usize, usize) -> T) -> Grid<T> {
-        let mut cells = Vec::with_capacity(size * size);
+        let mut cells = Vec::with_capacity(Self::count(size));
         for row in 0..size {
             for column in 0..size {
                 cells.push(cell(row, column));

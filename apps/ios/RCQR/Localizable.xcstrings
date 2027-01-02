@@ -1063,20 +1063,20 @@
         }
       }
     },
-    "Opens a page of %@ in your browser": {
+    "Opens a page of %@": {
       "comment": "result_opens",
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Opens a page of %@ in your browser"
+            "value": "Opens a page of %@"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "ブラウザで%@のページを開きます"
+            "value": "%@のページを開きます"
           }
         }
       }
@@ -1545,6 +1545,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "カメラはこの画面を開いている間だけ使います。映像はこの端末の中で読み取り、保存も送信もしません。"
+          }
+        }
+      }
+    },
+    "The camera is paused, as the device is too hot or too busy. It comes back by itself.": {
+      "comment": "scan_overloaded",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The camera is paused, as the device is too hot or too busy. It comes back by itself."
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端末の温度が高いか負荷が大きいため、カメラが一時停止しています。自動で元に戻ります。"
           }
         }
       }

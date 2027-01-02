@@ -68,15 +68,18 @@ final class Scanner {
         camera.setTorch(isOn)
     }
 
-    /// The codes in sight and the one of them that was chosen, if any was.
-    func handoff(_ chosen: CodesInSight.Code.ID?) -> CodeHandoff {
-        CodeHandoff(readings: codes.codes.map(\.reading), selected: codes.codes.firstIndex { $0.id == chosen })
+    /// The codes in sight and the one of them that was chosen, if any was. `nil` if that one is
+    /// gone, or there is none: another one must not open in its place.
+    func handoff(_ chosen: CodesInSight.Code.ID?) -> CodeHandoff? {
+        let place = codes.codes.firstIndex { $0.id == chosen }
+        guard !codes.codes.isEmpty, chosen == nil || place != nil else { return nil }
+        return CodeHandoff(readings: codes.codes.map(\.reading), selected: place)
     }
 
     /// Shows the result for the codes in sight: for the one that was chosen, or, if there are
     /// several, all of them to choose from.
     func open(_ chosen: CodesInSight.Code.ID? = nil) {
-        show(handoff(chosen))
+        if let handoff = handoff(chosen) { show(handoff) }
     }
 
     /// The same for codes that were read elsewhere.

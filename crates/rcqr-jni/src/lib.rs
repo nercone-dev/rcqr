@@ -1,25 +1,32 @@
 //! The native methods of `dev.nercone.rcqr.core.RCQRNative`, a Kotlin object
 //! of the application in `apps/android`.
 //!
-//! A failure becomes a `RuntimeException`. Methods that make a symbol give
+//! A failure becomes a `RuntimeException`. `prepare` has to be called first, once. Methods that make a symbol give
 //! `null` for a text that does not fit in one. A palette is 15 bytes: red, green
 //! and blue of the front, the background and the three layers.
 
 #[cfg(target_os = "android")]
 mod bitmap;
 mod error;
+mod failure;
 mod input;
 mod output;
 
 #[cfg(target_os = "android")]
 use bitmap::LockedBitmap;
 use error::BridgeError;
+use failure::Failure;
 use input::Input;
 use jni::objects::{JByteArray, JByteBuffer, JObject};
 use jni::sys::{jint, jlong};
-use jni::{EnvUnowned, errors::ThrowRuntimeExAndDefault, jni_mangle};
+use jni::{EnvUnowned, jni_mangle};
 use output::Output;
 use rcqr::{Error, RCQR, RCQRPalette, RCQRTracker};
+
+#[jni_mangle("dev.nercone.rcqr.core.RCQRNative")]
+pub fn prepare<'local>(mut env: EnvUnowned<'local>, _: JObject<'local>) {
+    env.with_env(Failure::prepare).resolve::<Failure>()
+}
 
 /// The colors of a palette of the specification: 0 dark, 1 light, 2 vivid.
 #[jni_mangle("dev.nercone.rcqr.core.RCQRNative")]
@@ -35,7 +42,7 @@ pub fn preset_palette<'local>(mut env: EnvUnowned<'local>, _: JObject<'local>, p
         colors.extend(palette.layers().as_flattened());
         Ok(env.byte_array_from_slice(&colors)?)
     })
-    .resolve::<ThrowRuntimeExAndDefault>()
+    .resolve::<Failure>()
 }
 
 /// 0 if a reader could not tell the colors apart, 1 if only readers of RCQR
@@ -49,7 +56,7 @@ pub fn check_palette<'local>(mut env: EnvUnowned<'local>, _: JObject<'local>, pa
             Err(error) => Err(error),
         }
     })
-    .resolve::<ThrowRuntimeExAndDefault>()
+    .resolve::<Failure>()
 }
 
 /// The color of each module of the symbol for a text in UTF-8, row by row, three bytes each.
@@ -68,7 +75,7 @@ pub fn symbol_colors<'local>(
         let colors = symbol.colors()?;
         Ok(env.byte_array_from_slice(colors.cells().as_flattened())?)
     })
-    .resolve::<ThrowRuntimeExAndDefault>()
+    .resolve::<Failure>()
 }
 
 /// The symbol as an SVG image.
@@ -87,7 +94,7 @@ pub fn symbol_svg<'local>(
         let svg = symbol.to_svg(RCQR::DEFAULT_QUIET_ZONE);
         Ok(env.byte_array_from_slice(svg.as_bytes())?)
     })
-    .resolve::<ThrowRuntimeExAndDefault>()
+    .resolve::<Failure>()
 }
 
 /// The symbol as a PNG image with sides of at least `side` pixels.
@@ -109,7 +116,7 @@ pub fn symbol_png<'local>(
         let raster = symbol.to_raster(side.div_ceil(modules), RCQR::DEFAULT_QUIET_ZONE)?;
         Ok(env.byte_array_from_slice(&raster.to_png()?)?)
     })
-    .resolve::<ThrowRuntimeExAndDefault>()
+    .resolve::<Failure>()
 }
 
 /// Reads all RCQRs and ordinary QR codes in a direct buffer of RGBA pixels, whose
@@ -125,16 +132,16 @@ pub fn read<'local>(mut env: EnvUnowned<'local>, _: JObject<'local>, pixels: JBy
         // Kotlin side does not write to it meanwhile.
         let data = unsafe { std::slice::from_raw_parts(data, length) };
         let raster = Input::raster(width, height, stride, data)?;
-        Output::readings(env, &raster)
+        Output::readings(env, &RCQR::read_all(&raster)?)
     })
-    .resolve::<ThrowRuntimeExAndDefault>()
+    .resolve::<Failure>()
 }
 
 /// A tracker, which follows codes from image to image. It has to be given to
 /// `free_tracker` once, after which it means nothing.
 #[jni_mangle("dev.nercone.rcqr.core.RCQRNative")]
 pub fn new_tracker<'local>(mut env: EnvUnowned<'local>, _: JObject<'local>) -> jlong {
-    env.with_env(|_| -> Result<_, BridgeError> { Ok(Box::into_raw(Box::new(RCQRTracker::<RCQR>::default())) as jlong) }).resolve::<ThrowRuntimeExAndDefault>()
+    env.with_env(|_| -> Result<_, BridgeError> { Ok(Box::into_raw(Box::new(RCQRTracker::<RCQR>::default())) as jlong) }).resolve::<Failure>()
 }
 
 #[jni_mangle("dev.nercone.rcqr.core.RCQRNative")]
@@ -146,7 +153,7 @@ pub fn free_tracker<'local>(mut env: EnvUnowned<'local>, _: JObject<'local>, tra
         }
         Ok(())
     })
-    .resolve::<ThrowRuntimeExAndDefault>()
+    .resolve::<Failure>()
 }
 
 /// Reads the next image of a tracker, as `read` does.
@@ -172,7 +179,7 @@ pub fn track<'local>(
         let tracker = unsafe { (tracker as *mut RCQRTracker<RCQR>).as_mut() }.ok_or(BridgeError::Argument)?;
         Output::sights(env, &tracker.update(&raster)?)
     })
-    .resolve::<ThrowRuntimeExAndDefault>()
+    .resolve::<Failure>()
 }
 
 /// The same for the pixels of an `android.graphics.Bitmap` of the kind
@@ -181,9 +188,13 @@ pub fn track<'local>(
 #[jni_mangle("dev.nercone.rcqr.core.RCQRNative")]
 pub fn read_bitmap<'local>(mut env: EnvUnowned<'local>, _: JObject<'local>, bitmap: JObject<'local>) -> JObject<'local> {
     env.with_env(|env| -> Result<_, BridgeError> {
-        let bitmap = LockedBitmap::new(env, &bitmap)?;
-        let raster = bitmap.raster()?;
-        Output::readings(env, &raster)
+        // It is unlocked before anything is made in Java: nothing may be called while an exception waits.
+        let readings = {
+            let bitmap = LockedBitmap::new(env, &bitmap)?;
+            let raster = bitmap.raster()?;
+            RCQR::read_all(&raster)?
+        };
+        Output::readings(env, &readings)
     })
-    .resolve::<ThrowRuntimeExAndDefault>()
+    .resolve::<Failure>()
 }

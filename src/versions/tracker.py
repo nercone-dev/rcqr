@@ -133,7 +133,13 @@ class RCQRTracker(Generic[Reading]):
         x, y, width, height = pixels
         part = raster.part(x, y, width, height)
 
+        def distance(found: Tuple[RCQRArea, Reading]) -> float:
+            dx, dy = track.area.way_to(found[0])
+            return math.hypot(dx - track.motion[0], dy - track.motion[1])
+
         def matching(readings: Sequence[RCQRReading]) -> Optional[Tuple[RCQRArea, Reading]]:
+            """Of copies, the nearest to the expected place."""
+            found = []
             for reading in readings:
                 reading = reading.moved(x, y)
                 try:
@@ -143,15 +149,18 @@ class RCQRTracker(Generic[Reading]):
                 # A copy beside it has the same data, but is another one.
                 is_other = any(other is not None and other[0].distance(area) < other[0].side() / 2 for other in seen)
                 if reading.code.data == track.data and not is_other:
-                    return area, cast(Reading, reading)
-            return None
+                    found.append((area, cast(Reading, reading)))
+            return min(found, key=distance, default=None)
 
         try:
             first = self.version.read(part)
         except ValueError:
             return None
-        # Otherwise another symbol reaches into the part.
-        return matching([first]) or matching(self.version.read_all(part))
+        found = matching([first])
+        if found is not None and distance(found) < found[0].side() / 2:
+            return found
+        # Another symbol reaches into the part.
+        return matching(self.version.read_all(part))
 
     def _search(self, raster: Raster, seen: List[Optional[Tuple[RCQRArea, Reading]]]) -> None:
         """Searches the whole image, for symbols that are followed and for new ones."""

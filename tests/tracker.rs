@@ -172,3 +172,14 @@ fn parts_show_the_same_pixels() {
         assert!(whole.part(x, y, width, height).is_err());
     }
 }
+
+#[test]
+fn copies_that_stay_keep_their_numbers_with_a_wide_margin() {
+    let mut tracker = RCQRTracker::<RCQR>::new(RCQRTrackerOptions { margin: 2.0, ..Default::default() });
+    let places = [[10, 50], [160, 50]];
+    for _ in 0..4 {
+        let seen = see(&mut tracker, &places.map(|place| ("copy", place)));
+        assert_eq!(seen.iter().map(|(id, _, _)| *id).collect::<Vec<_>>(), [0, 1]);
+        assert!(seen.iter().zip(places).all(|(seen, place)| is_at(seen.2, place)), "{seen:?}");
+    }
+}

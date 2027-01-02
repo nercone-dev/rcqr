@@ -10,7 +10,6 @@ import dev.nercone.rcqr.data.Library
 import dev.nercone.rcqr.data.LibraryState
 import dev.nercone.rcqr.data.SavedCode
 import dev.nercone.rcqr.data.SharedFiles
-import dev.nercone.rcqr.data.withAt
 import dev.nercone.rcqr.ui.common.Message
 import dev.nercone.rcqr.ui.common.Messages
 import dev.nercone.rcqr.ui.common.SaveProblem
@@ -37,7 +36,7 @@ class SavedViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun forgetDamage() {
-        library.forgetDamage()
+        viewModelScope.launch { library.forgetDamage() }
     }
 
     /** What shares the file that was damaged; `null` if that failed, which the person is told. */
@@ -51,13 +50,15 @@ class SavedViewModel(application: Application) : AndroidViewModel(application) {
         }
 
     fun delete(code: SavedCode) {
-        val codes: List<SavedCode> = (state.value as? LibraryState.Loaded)?.contents?.codes ?: return
-        val place: Int = codes.indexOf(code)
-        if (place < 0) return
         viewModelScope.launch {
             try {
-                library.update { it.copy(codes = it.codes - code) }
-                messages.show(Message(R.string.deleted, onUndo = { restore(code, place) }))
+                var place: Int = -1
+                library.update { contents ->
+                    place = contents.codes.indexOfFirst { it.id == code.id }
+                    contents.withoutCode(code.id)
+                }
+                // A second touch finds nothing to delete.
+                if (place >= 0) messages.show(Message(R.string.deleted, onUndo = { restore(code, place) }))
             } catch (error: IOException) {
                 messages.show(Message(SaveProblem.text(error)))
             }
@@ -67,7 +68,7 @@ class SavedViewModel(application: Application) : AndroidViewModel(application) {
     private fun restore(code: SavedCode, place: Int) {
         viewModelScope.launch {
             try {
-                library.update { it.copy(codes = it.codes.withAt(place, code)) }
+                library.update { it.withCodeAgain(place, code) }
             } catch (error: IOException) {
                 messages.show(Message(SaveProblem.text(error)))
             }

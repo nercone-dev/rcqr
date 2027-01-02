@@ -764,3 +764,53 @@ fn sizes_no_symbol_has_are_not_searched_for() {
     // It took a minute when the search grew with the distance.
     assert!(start.elapsed().as_secs() < 20);
 }
+
+/// ISO/IEC 18004 7.4.9 and 7.4.10: a terminator, zeros up to the next codeword, then EC and 11 in
+/// turn. Where more was restored than errors at unknown places could be, little else tells
+/// that the content is right.
+#[test]
+fn what_was_restored_with_erasures_has_its_padding() {
+    let (version, level) = (1, QRErrorCorrection::M);
+    let mut writer = BitWriter::new();
+    QRSegment::byte(*b"abc").write(&mut writer, version).unwrap();
+    writer.write(0, 4).unwrap();
+    let start = writer.into_bytes();
+    let rest = QRCode::data_codewords(version, level).unwrap() - start.len();
+    let standard: Vec<u8> = [0xEC, 0x11].into_iter().cycle().take(rest).collect();
+    let after_zero = [&[0], &standard[..rest - 1]].concat();
+    let other = vec![0x5A; rest];
+    for (padding, readable) in [(standard, true), (after_zero, true), (other, false)] {
+        let data = [start.clone(), padding].concat();
+        let checks = QRCode::REED_SOLOMON.encode_all(&[&data], 10).unwrap();
+        let codewords = [&data[..], &checks[0]].concat();
+        let clean = QRCode::draw(version, level, 0, &codewords).unwrap();
+        assert_eq!(QRCode::decode(&clean).unwrap().data(), b"abc");
+        // Six codewords: with two check symbols for protection, four errors can be corrected.
+        let mut damaged = clean.clone();
+        let mut confidence = Grid::new(clean.size(), QRCode::MAX_CONFIDENCE);
+        for &place in &QRCode::data_positions(version).unwrap()[..6 * 8] {
+            damaged[place] = !damaged[place];
+            confidence[place] = 0;
+        }
+        let read = QRCode::decode_with_confidence(&damaged, &confidence);
+        assert_eq!(read.is_ok(), readable);
+        assert!(read.is_err() || read.unwrap().data() == b"abc");
+    }
+}
+
+#[test]
+fn versions_that_do_not_exist_have_no_segments() {
+    for version in [0, 41, usize::MAX] {
+        assert_eq!(QRSegment::byte(*b"a").write(&mut BitWriter::new(), version), Err(Error::Version));
+        assert_eq!(QRSegment::read_all(&[0], version), Err(Error::Version));
+        assert_eq!(QRMode::Byte.count_bits(version), None);
+    }
+    assert_eq!([1, 9, 10, 26, 27, 40].map(|version| QRMode::Numeric.count_bits(version).unwrap()), [10, 10, 12, 12, 14, 14]);
+}
+
+/// The powers of 2 repeat after 255.
+#[test]
+fn roots_of_reed_solomon_codes_repeat() {
+    let codes = [usize::MAX % 255, usize::MAX].map(|root| ReedSolomon::new(0x11D, root).encode_all(&[b"data"], 9).unwrap());
+    assert_eq!(codes[0], codes[1]);
+}

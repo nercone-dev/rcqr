@@ -37,8 +37,9 @@ class SharedFiles(private val context: Context) {
 
     /** Deletes what was shared, but for the latest, which another application may still be reading. */
     suspend fun clean(): Unit = withContext(Dispatchers.IO) {
-        val old: Long = System.currentTimeMillis() - KEPT
-        directory.listFiles { file -> file.lastModified() < old }?.forEach(File::delete)
+        val now: Long = System.currentTimeMillis()
+        // The clock can have been set back since, by much or by little.
+        directory.listFiles { file -> file.lastModified() !in now - KEPT..now + KEPT }?.forEach(File::delete)
     }
 
     private companion object {

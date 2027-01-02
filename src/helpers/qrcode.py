@@ -398,17 +398,36 @@ class QRCode:
         sizes, checks = cls.block_sizes(version, error_correction)
         protection = cls.MISDECODE_PROTECTION.get((version, error_correction), 0)
         data = bytearray()
+        doubtful = False
         for count, places in zip(sizes, cls.interleaving(version, error_correction)):
             block = cls.correct([codewords[p] for p in places], [certainty[p] for p in places], checks, protection)
+            changes = 0
             for place, codeword in zip(places, block):
+                changes += codewords[place] != codeword
                 codewords[place] = codeword
+            doubtful = doubtful or changes > (checks - protection) // 2
             data += block[:count]
         segments = QRSegment.read_all(bytes(data), version)
-        # Blocks of zeros are valid, so an area in one pattern can look like
-        # a symbol without segments. A real one is filled up with padding.
-        if not segments and data != (b"\0" + b"\xec\x11" * len(data))[:len(data)]:
+        # Blocks of zeros are valid, so an area in one pattern can look like a symbol without
+        # segments, and with erasures, few check symbols are left to tell that a block is wrong.
+        # A real symbol is filled up with padding.
+        if (not segments or doubtful) and not cls.is_filled(bytes(data), segments, version):
             raise ValueError("Too many errors to correct")
         return cls(version, error_correction, mask, cls.draw(version, error_correction, mask, bytes(codewords)), segments)
+
+    @staticmethod
+    def is_filled(data: bytes, segments: Sequence[QRSegment], version: int) -> bool:
+        """Whether the data codewords are these segments, and the rest is filled as the standard
+        says: with a terminator, zeros up to the next codeword, and then EC and 11 in turn. Some
+        encoders put a codeword of zeros before these."""
+        writer = BitWriter()
+        for segment in segments:
+            segment.write(writer, version)
+        writer.write(0, max(0, min(4, len(data) * 8 - len(writer))))
+        start = writer.to_bytes()
+        rest = data[len(start):]
+        padding = b"\xec\x11" * len(data)
+        return data.startswith(start) and (rest == padding[:len(rest)] or rest == (b"\0" + padding)[:len(rest)])
 
     @classmethod
     def decode_format(cls, modules: Sequence[Sequence[bool]], confidence: Sequence[Sequence[int]]) -> Tuple[QRErrorCorrection, int]:

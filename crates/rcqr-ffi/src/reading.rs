@@ -95,7 +95,9 @@ pub unsafe extern "C" fn rcqr_read_all(
         }
         // SAFETY: as the caller promises.
         let raster = unsafe { image(pixels, length, width, height, stride, format) }?;
-        let readings = RCQR::read_all(&raster)?.into_iter().map(Reading);
+        let readings = RCQR::read_all(&raster)?.into_iter();
+        // One without a place is no reason to lose the others.
+        let readings = readings.filter(|reading| reading.location().and_then(|location| location.corners()).is_some()).map(Reading);
         // SAFETY: out is not NULL, so valid.
         unsafe { out.write(Box::into_raw(Box::new(Readings((0..).zip(readings).collect())))) };
         Ok(())

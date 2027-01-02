@@ -8,6 +8,7 @@ import dev.nercone.rcqr.data.Library
 import dev.nercone.rcqr.data.LibraryContents
 import dev.nercone.rcqr.data.LibraryState
 import dev.nercone.rcqr.data.NewerLibraryException
+import dev.nercone.rcqr.data.SavedCode
 import dev.nercone.rcqr.data.SavedPalette
 import dev.nercone.rcqr.data.UnreadableLibraryException
 import dev.nercone.rcqr.data.withAt
@@ -86,6 +87,54 @@ class LibraryTest {
                 assertArrayEquals(damaged[j], folder.root.resolve("library.json.damaged${j + 1}").readBytes())
             }
         }
+    }
+
+    /** The application can end before anybody read that something is damaged. */
+    @Test
+    fun damageIsToldUntilItWasRead() = runBlocking {
+        for (bytes in listOf("first", "second")) {
+            file.writeText(bytes)
+            Library(file).load()
+        }
+        Library(file).update { it.withCode(code("new")) }
+        for (place in listOf(2, 1).map { folder.root.resolve("library.json.damaged$it") }) {
+            val library = Library(file)
+            library.load()
+            assertEquals(place, (library.state.value as LibraryState.Loaded).damaged)
+            library.forgetDamage()
+        }
+        val library = Library(file)
+        library.load()
+        assertEquals(LibraryState.Loaded(library.contents), library.state.value)
+        assertEquals(listOf("new"), library.contents.codes.map { it.text })
+        assertEquals("first", folder.root.resolve("library.json.damaged1").readText())
+    }
+
+    /** A list that shows two elements with the same ID ends the application. */
+    @Test
+    fun idsAreUnique() = runBlocking {
+        val saved = SavedPalette("a", palette)
+        val deleted: LibraryContents = LibraryContents().withPalette(saved).withoutPalette(saved.id)
+        assertEquals(emptyList<SavedPalette>(), deleted.palettes)
+        // It was saved again before the deletion is undone.
+        val again: LibraryContents = deleted.withPalette(saved.copy(name = "b"))
+        assertEquals(listOf("b"), again.withPaletteAgain(0, saved).palettes.map { it.name })
+        assertEquals(listOf("a"), deleted.withPaletteAgain(5, saved).palettes.map { it.name })
+
+        val contents: LibraryContents = LibraryContents().withCode(code("a")).withCode(code("b"))
+        val first: SavedCode = contents.codes[1]
+        val without: LibraryContents = contents.withoutCode(first.id)
+        assertEquals(listOf("b", "a"), without.withCodeAgain(1, first).codes.map { it.text })
+        // The same code is kept only once, whatever its ID is.
+        assertEquals(listOf("a", "b"), without.withCode(code("a")).withCodeAgain(1, first).codes.map { it.text })
+
+        // What is in a file of an earlier version is not lost.
+        Library(file).update { LibraryContents(codes = listOf(first, first), palettes = listOf(saved, saved.copy(name = "b"))) }
+        val library = Library(file)
+        library.load()
+        assertEquals(listOf("a", "a"), library.contents.codes.map { it.text })
+        assertEquals(listOf("a", "b"), library.contents.palettes.map { it.name })
+        assertEquals(4, (library.contents.codes.map { it.id } + library.contents.palettes.map { it.id }).toSet().size)
     }
 
     @Test

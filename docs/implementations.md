@@ -33,7 +33,7 @@ rcqr inspect  [-s VERSION] [--all] [FILE ...]
 `generate` makes a symbol for TEXT. If TEXT is omitted or `-`, it is read from standard input as UTF-8, without its last line break. Options of every version:
 
 - `-f`, `--format`: `svg` or `png` (default: `png` if the output file ends in `.png`, otherwise `svg`).
-- `-o`, `--output`: the file to write (default: standard output). An existing file is replaced as a whole and keeps its owner, group and permissions; if writing fails, it stays as it was. Access control lists and other names of the file (hard links) do not go over to the new one. In a folder without write permission, or if the new file could not get the owner and group of the old one, it is overwritten in place instead.
+- `-o`, `--output`: the file to write (default: standard output). An existing file is replaced as a whole and keeps its owner, group and permissions; if writing fails, it stays as it was. If the program is ended from outside in that very moment, a file `.rcqr-NUMBER-NUMBER.tmp` can be left beside it. Access control lists and other names of the file (hard links) do not go over to the new one. In a folder without write permission, or if the new file could not get the owner, group and permissions of the old one, it is overwritten in place instead.
 - `-e`, `--error-correction`: error correction level of the QR code (default `M`).
 - `--qr-version`: QR code version, 1 to 40 (default: the smallest that fits).
 - `-q`, `--quiet-zone`: width of the margin in modules (default 4).
@@ -132,7 +132,7 @@ Processor::open(BackendKind::Metal)?.share().ok();
 
 `Processor::options` has the options for a device of your own, such as one with more threads where only the time for a single image counts. Threads of your program that share a device take turns with it. The features `metal`, `vulkan`, `cuda` and `hip` bring the backends for GPUs, and are on by default; none needs anything installed to build. Leave them out with `default-features = false`.
 
-If the device fails or has too little memory, functions return `Error::Device` or `Error::OutOfMemory`, and `Error::Backend` if `MIBRI_BACKEND` has another value. A GPU that computes only with `f32`, as Apple's do, can give another result than the processor for an image that can barely be read.
+The device stays the same until the program ends, also if it is a GPU that is lost. If the device fails or has too little memory, functions return `Error::Device` or `Error::OutOfMemory`, and `Error::Backend` if `MIBRI_BACKEND` has another value. A GPU that computes only with `f32`, as Apple's do, can give another result than the processor for an image that can barely be read.
 
 The kernels are compiled as a part of the crate. In a build without optimization they are slow, so programs that use the library should optimize it in debug builds, too:
 
@@ -157,20 +157,20 @@ opt-level = 2
 - The reader handles rotation, mirroring and perspective. For curved packaging or folds it can also follow local changes in row and column spacing. This recovery needs all three finder patterns, and the lower right alignment pattern for QR versions above 1. A fold can still hide too much of the code, or compress modules below the resolution of the image.
 - The colors are measured once for the whole symbol. If the color of the light changes strongly across it, the layers may not be usable, and the front alone is read.
 - `Raster.from_png` refuses images of more than 2^26 pixels before decompressing them. The limit can be changed (`max_pixels`, `from_png_within`).
-- The time grows with the number of pixels, and with the number of patterns that look like a symbol but cannot be read. Python takes up to about a second per megapixel for an ordinary image, but about ten seconds for a large, badly damaged symbol, and up to a minute for the worst images made to be slow that were found, files of a few KB. Rust takes well below a second for most of these, and up to about three seconds for 64 megapixels of noise. Scale large images down first; 4 pixels per module are enough. Applications that read untrusted images should lower the limit on pixels and set a time limit.
+- The time grows with the number of pixels, and with the number of patterns that look like a symbol but cannot be read. Python takes up to about a second per megapixel for an ordinary image, but about ten seconds for a large, badly damaged symbol, and up to a minute for the worst images made to be slow that were found, files of a few KB. Decompressing a large PNG image can take it even longer: one of half a megabyte with 64 megapixels of 16 bits kept it busy for more than three minutes. Rust takes well below a second for most of these, and up to about three seconds for 64 megapixels of noise. Scale large images down first; 4 pixels per module are enough. Applications that read untrusted images should lower the limit on pixels and set a time limit.
 
 ## C
 
 `crates/rcqr-ffi` is a C interface to the Rust implementation, for programs in C and languages that can call it. [`include/rcqr.h`](../crates/rcqr-ffi/include/rcqr.h) describes every function, and [`tests/ffi.c`](../crates/rcqr-ffi/tests/ffi.c) uses each of them.
 
-`rcqr_read_all` accepts the same pixels as `rcqr_read`. Iterate from zero to `rcqr_readings_count(list) - 1` with `rcqr_readings_get(list, index)`. The list owns these readings. Release it once with `rcqr_readings_free(list)` after use, including when it is empty.
+`rcqr_read_all` accepts the same pixels as `rcqr_read`. Iterate with `for (size_t i = 0; i < rcqr_readings_count(list); i++)` and `rcqr_readings_get(list, i)`. The list owns these readings. Release it once with `rcqr_readings_free(list)` after use, including when it is empty. A tracker (`rcqr_tracker_new`, `rcqr_tracker_update`, `rcqr_tracker_free`) gives such lists for images that come one after another.
 
 ```
 cargo build --release -p rcqr-ffi
 cc -Icrates/rcqr-ffi/include program.c target/release/librcqr_ffi.a -lm -lpthread -ldl
 ```
 
-On Apple's systems, `-framework Accelerate` takes the place of the last three.
+On Apple's systems, the last three can be left out.
 
 ## Changes in the Rust library since 0.2
 

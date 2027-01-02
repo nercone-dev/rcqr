@@ -1,7 +1,6 @@
 package dev.nercone.rcqr.ui.common
 
 import androidx.annotation.StringRes
-import dev.nercone.rcqr.R
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -12,9 +11,9 @@ class Message(
     vararg val arguments: Any,
     val onUndo: (() -> Unit)? = null,
 ) {
-    /** Whether it takes longer to read than a note is shown, so that it waits for an answer instead. */
-    val isLong: Boolean
-        get() = text == R.string.saved_unreadable || text == R.string.saved_newer
+    /** Whether it has to be read, so that it waits for an answer instead of vanishing. */
+    val isProblem: Boolean
+        get() = text in SaveProblem.TEXTS
 }
 
 /** Notes from anywhere in the application, of which the newest is shown. */

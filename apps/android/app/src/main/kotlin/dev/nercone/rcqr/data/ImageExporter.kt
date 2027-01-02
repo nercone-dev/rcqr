@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.OpenableColumns
 import androidx.annotation.RequiresApi
 import dev.nercone.rcqr.core.RCQR
 import dev.nercone.rcqr.core.SymbolContent
@@ -19,17 +20,33 @@ import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Gives images of symbols to other applications. Whatever fails is an [IOException], and leaves nothing behind. */
+/** Gives images of symbols to other applications. Whatever fails is an [IOException], and leaves no new image behind. */
 class ImageExporter(context: Context, private val resolver: ContentResolver = context.contentResolver) {
     private val files = SharedFiles(context)
 
-    /** Writes a PNG image to a new document that the person chose the place of. */
+    /**
+     * Writes a PNG image to a document that the person chose the place of. If
+     * that fails, a new document is deleted, but never one that was there before.
+     */
     suspend fun write(content: SymbolContent, place: Uri): Unit = withContext(Dispatchers.IO) {
-        ProviderCalls.runOrUndo(undo = { DocumentsContract.deleteDocument(resolver, place) }) {
+        val isNew: Boolean = isEmpty(place)
+        ProviderCalls.runOrUndo(undo = { if (isNew) DocumentsContract.deleteDocument(resolver, place) }) {
             val image: ByteArray = image(content, ImageFormat.PNG)
             open(place).use { it.write(image) }
         }
     }
+
+    /** Whether a document is known to have no contents, as one that was just made. */
+    private fun isEmpty(place: Uri): Boolean =
+        try {
+            ProviderCalls.run {
+                resolver.query(place, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                    cursor.moveToFirst() && !cursor.isNull(0) && cursor.getLong(0) == 0L
+                } ?: false
+            }
+        } catch (_: IOException) {
+            false
+        }
 
     /** Adds a PNG image to the photos, in the album RCQR. */
     @RequiresApi(Build.VERSION_CODES.Q)

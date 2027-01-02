@@ -29,7 +29,7 @@ object RCQR {
     /**
      * Reads the RCQR or ordinary QR code in an image; `null` if there is none that can be read.
      *
-     * @param pixels a direct buffer of RGBA, whose opacity is not looked at. It must not change meanwhile.
+     * @param pixels a direct buffer of RGBA from its position to its limit, whose opacity is not looked at. It must not change meanwhile.
      * @param stride how many bytes apart the rows begin.
      */
     fun read(pixels: ByteBuffer, width: Int, height: Int, stride: Int): Reading? =
@@ -37,7 +37,7 @@ object RCQR {
 
     fun readAll(pixels: ByteBuffer, width: Int, height: Int, stride: Int): List<Reading> {
         require(pixels.isDirect) { "The buffer is not direct" }
-        return RCQRNative.read(pixels, width, height, stride).asList()
+        return RCQRNative.read(pixels.slice(), width, height, stride).asList()
     }
 
     /** The same for a bitmap of the kind `ARGB_8888`, whose pixels need not be copied. */

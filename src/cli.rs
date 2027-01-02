@@ -1,4 +1,5 @@
 use std::ffi::OsString;
+use std::fmt::Display;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind as IOErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -266,11 +267,21 @@ impl CLI {
         out
     }
 
+    /// The name of a file as it can be shown.
+    fn name_of(path: &Path) -> String {
+        Self::printable(&path.to_string_lossy())
+    }
+
+    /// Writes a message. That nobody reads it is no reason to do anything else than without it.
+    fn report(err: &mut impl Write, message: impl Display) {
+        let _ = writeln!(err, "rcqr: {message}");
+    }
+
     /// Writes a file, or replaces it as a whole, so that the old one is left
     /// as it was if that fails.
     ///
     /// It is only overwritten in place in a folder without write permission,
-    /// or if the new one could not belong to the same owner and group.
+    /// or if the new one could not get the owner, group and permissions of the old one.
     pub fn write_file(path: &Path, data: &[u8]) -> io::Result<()> {
         let old = match fs::metadata(path) {
             // A device or a pipe has no content that could be lost.
@@ -310,15 +321,28 @@ impl CLI {
             fs::remove_file(&temporary)?;
             return fs::write(path, data);
         }
-        let written = Ok(()).and_then(|()| file.write_all(data)).and_then(|()| file.sync_all());
+        let written = Ok(()).and_then(|()| file.write_all(data)).and_then(|()| Self::sync(&file));
         // Some systems do not rename a file that is open.
         drop(file);
         let result = written.and_then(|()| fs::rename(&temporary, &target));
         if result.is_err() {
             // The first problem is the one to report.
             let _ = fs::remove_file(&temporary);
+        } else if let Ok(folder) = File::open(folder) {
+            // So that the new name outlives a power failure. Not every system can, and the file is complete without it.
+            let _ = folder.sync_all();
         }
         result
+    }
+
+    /// Waits until a file is on the disk, where the file system can.
+    fn sync(file: &File) -> io::Result<()> {
+        /// What macOS says if a file system cannot empty the memory of the disk.
+        const ENOTTY: i32 = 25;
+        file.sync_all().or_else(|e| {
+            let cannot = matches!(e.kind(), IOErrorKind::Unsupported | IOErrorKind::InvalidInput) || e.raw_os_error() == Some(ENOTTY);
+            if cannot { Ok(()) } else { Err(e) }
+        })
     }
 
     /// Gives a new file the owner, the group and the permissions of an old one.
@@ -394,15 +418,15 @@ impl CLI {
             // One more than fits, to see that there is more.
             let limit = Self::MAX_TEXT as u64 + 1;
             if stdin.take(limit).read_to_end(&mut data).is_err() {
-                writeln!(err, "rcqr: cannot read standard input")?;
+                Self::report(err, "cannot read standard input");
                 return Ok(1);
             }
             if data.len() > Self::MAX_TEXT {
-                writeln!(err, "rcqr: {}", Error::Capacity)?;
+                Self::report(err, Error::Capacity);
                 return Ok(1);
             }
             let Ok(data) = String::from_utf8(data) else {
-                writeln!(err, "rcqr: standard input is not UTF-8")?;
+                Self::report(err, "standard input is not UTF-8");
                 return Ok(1);
             };
             input = data;
@@ -416,18 +440,18 @@ impl CLI {
         let (image, warning) = match version.generate(args, text) {
             Ok(result) => result,
             Err(e) => {
-                writeln!(err, "rcqr: {e}")?;
+                Self::report(err, e);
                 return Ok(1);
             }
         };
         if let Some(warning) = warning {
-            writeln!(err, "rcqr: warning: {warning}")?;
+            Self::report(err, format_args!("warning: {warning}"));
         }
         match &args.output {
             None => out.write_all(&image)?,
             Some(path) => {
                 if Self::write_file(path, &image).is_err() {
-                    writeln!(err, "rcqr: {}: cannot write the file", path.display())?;
+                    Self::report(err, format_args!("{}: cannot write the file", Self::name_of(path)));
                     return Ok(1);
                 }
             }
@@ -467,14 +491,14 @@ impl CLI {
                         match item {
                             Ok(text) => writeln!(out, "{text}")?,
                             Err(e) => {
-                                writeln!(err, "rcqr: {}: {e}", path.display())?;
+                                Self::report(err, format_args!("{}: {e}", Self::name_of(path)));
                                 status = 1;
                             }
                         }
                     }
                 }
                 Err(problem) => {
-                    writeln!(err, "rcqr: {}: {problem}", path.display())?;
+                    Self::report(err, format_args!("{}: {problem}", Self::name_of(path)));
                     status = 1;
                 }
             }
@@ -542,7 +566,7 @@ impl CLI {
         result.and_then(|status| out.flush().map(|()| status)).unwrap_or_else(|e| {
             // The reader of a closed pipe does not want more, but any other failure is news.
             if e.kind() != IOErrorKind::BrokenPipe {
-                let _ = writeln!(err, "rcqr: cannot write the output");
+                Self::report(err, "cannot write the output");
             }
             1
         })

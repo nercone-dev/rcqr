@@ -2,6 +2,7 @@ package dev.nercone.rcqr.ui.scan
 
 import android.Manifest
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -70,7 +71,13 @@ fun rememberCameraPermission(): CameraPermission {
         openSettings = {
             wasInSettings = true
             val place: Uri = Uri.fromParts("package", context.packageName, null)
-            context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, place))
+            try {
+                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, place))
+            } catch (_: ActivityNotFoundException) {
+                // Without that page, asking again is all that is left.
+                wasInSettings = false
+                isBlocked = false
+            }
         },
     )
 }

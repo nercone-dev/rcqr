@@ -238,7 +238,7 @@ private fun ShowMessages(messages: Messages, snackbars: SnackbarHostState) {
     LaunchedEffect(messages, resources) {
         // The newest one takes the place of the one before, as that may be long out of date otherwise.
         messages.flow.collectLatest { message ->
-            if (message.isLong) {
+            if (message.isProblem) {
                 problem = resources.getString(message.text, *message.arguments)
                 return@collectLatest
             }

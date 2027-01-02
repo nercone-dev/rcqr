@@ -28,8 +28,20 @@ class AtomicTextFile(private val file: File) {
 
     /** Puts contents that mean nothing aside under a new name, so that writing destroys neither them nor earlier ones. Gives the new place. */
     fun setAside(): File {
-        val place: File = generateSequence(1) { it + 1 }.map { File("${file.path}.damaged$it") }.first { !it.exists() }
+        val place: File = places().first { !it.exists() }
         Files.move(file.toPath(), place.toPath())
         return place
     }
+
+    /** The latest of the files put aside that nobody was told about, also if that was in an earlier process. */
+    fun untold(): File? = places().takeWhile(File::exists).lastOrNull { !mark(it).exists() }
+
+    /** Remembers that the person was told about a file put aside. */
+    fun markTold(place: File) {
+        mark(place).createNewFile()
+    }
+
+    private fun places(): Sequence<File> = generateSequence(1) { it + 1 }.map { File("${file.path}.damaged$it") }
+
+    private fun mark(place: File): File = File("${place.path}.told")
 }

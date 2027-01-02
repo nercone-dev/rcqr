@@ -16,6 +16,9 @@ import dev.nercone.rcqr.R
 import dev.nercone.rcqr.core.Reading
 import dev.nercone.rcqr.ui.common.VisibleText
 
+/** More bytes than two lines have room for. */
+private const val SHOWN_BYTES = 64
+
 /** A code in a list, with the number that it has in the picture, unless there is no other. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -30,10 +33,9 @@ fun CodeItem(number: Int?, reading: Reading, onClick: () -> Unit) {
             }
         },
         supportingContent = {
-            // Each frame of the camera brings the same text again.
-            val preview: String = remember(reading.text, if (reading.text == null) reading.data else null) {
-                reading.text?.let(VisibleText::of) ?: VisibleText.hex(reading.data)
-            }
+            // Each frame of the camera brings the same text again, and the same bytes in another array.
+            val preview: String = reading.text?.let { text -> remember(text) { VisibleText.of(text) } }
+                ?: VisibleText.hex(reading.data.copyOf(minOf(reading.data.size, SHOWN_BYTES)))
             Text(preview.ifEmpty { stringResource(R.string.result_empty) }, maxLines = 2, overflow = TextOverflow.Ellipsis)
         },
     ) {

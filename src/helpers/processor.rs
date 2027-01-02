@@ -14,7 +14,7 @@ static SHARED: OnceLock<Processor> = OnceLock::new();
 /// The library uses one for everything, [`Self::shared`]. It is the processor
 /// of the machine unless the program chooses another device with
 /// [`Self::share`], or the person who runs it with the environment variable
-/// `MIBRI_BACKEND`.
+/// `MIBRI_BACKEND`. It stays the same until the program ends, also if it is a GPU that fails.
 #[derive(Clone, Debug)]
 pub struct Processor {
     device: Device,
@@ -55,6 +55,7 @@ impl Processor {
                 let name = name.to_lowercase();
                 BackendKind::ALL.into_iter().find(|kind| kind.name() == name).ok_or(Error::Backend)?
             }
+            Err(std::env::VarError::NotUnicode(_)) => return Err(Error::Backend),
             _ => BackendKind::CPU,
         };
         let processor = Self::open(backend)?;

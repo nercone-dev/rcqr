@@ -2,6 +2,8 @@ package dev.nercone.rcqr.ui.scan
 
 import android.content.ActivityNotFoundException
 import android.net.Uri
+import android.os.Build
+import android.os.ext.SdkExtensions
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -146,6 +148,11 @@ fun PickerButtons(pickers: ImagePickers, isEnabled: Boolean = true) {
     }
 }
 
+/** Whether the system itself has a picker for photos. */
+private fun hasPhotoPicker(): Boolean =
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ||
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.R) >= 2
+
 /** The system's own pickers, which give this application nothing but the image that is chosen. */
 @Composable
 private fun rememberImagePickers(model: ScanViewModel): ImagePickers {
@@ -165,7 +172,8 @@ private fun rememberImagePickers(model: ScanViewModel): ImagePickers {
     }
     return ImagePickers(
         onPhoto = {
-            pick { photo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+            // Without a picker of the system, the contract would take that of Google Play services.
+            if (!hasPhotoPicker()) pick { file.launch(arrayOf("image/*")) } else pick { photo.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
         },
         onFile = { pick { file.launch(arrayOf("image/*")) } },
     )

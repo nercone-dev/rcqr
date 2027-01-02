@@ -9,8 +9,8 @@ import android.view.View
 import androidx.camera.compose.CameraXViewfinder
 import androidx.camera.core.AspectRatio
 import androidx.camera.core.Camera
+import androidx.camera.core.CameraInfoUnavailableException
 import androidx.camera.core.CameraSelector
-import androidx.camera.core.CameraUnavailableException
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.InitializationException
 import androidx.camera.core.Preview
@@ -217,7 +217,7 @@ private fun selector(provider: ProcessCameraProvider): CameraSelector? =
     listOf(CameraSelector.DEFAULT_BACK_CAMERA, CameraSelector.DEFAULT_FRONT_CAMERA).firstOrNull {
         try {
             provider.hasCamera(it)
-        } catch (_: CameraUnavailableException) {
+        } catch (_: CameraInfoUnavailableException) {
             false
         }
     }
@@ -231,8 +231,8 @@ private fun bind(
 ): Camera? =
     try {
         provider.bindToLifecycle(owner, selector, preview, analysis)
-    } catch (_: IllegalArgumentException) {
-        // The camera cannot give both pictures.
+    } catch (_: RuntimeException) {
+        // The camera cannot give both pictures, or not now.
         null
     }
 

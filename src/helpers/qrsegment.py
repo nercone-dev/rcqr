@@ -118,7 +118,13 @@ class QRSegment:
 
     @staticmethod
     def count_bits(mode: QRMode, version: int) -> int:
+        QRSegment.check_version(version)
         return QRSegment.COUNT_BITS[mode][0 if version <= 9 else 1 if version <= 26 else 2]
+
+    @staticmethod
+    def check_version(version: int) -> None:
+        if not 1 <= version <= 40:
+            raise ValueError("QR code version must be 1 to 40")
 
     @property
     def count(self) -> int:
@@ -127,6 +133,7 @@ class QRSegment:
 
     def write(self, out: BitWriter, version: int) -> None:
         """Appends the segment in the form it has in a symbol of version."""
+        self.check_version(version)
         out.write(self.mode.value, 4)
         if self.mode in self.COUNT_BITS:
             width = self.count_bits(self.mode, version)
@@ -164,6 +171,7 @@ class QRSegment:
     @classmethod
     def read_all(cls, data: bytes, version: int) -> List[QRSegment]:
         """Reads the segments in the data codewords of a symbol of version."""
+        cls.check_version(version)
         reader = BitReader(data)
         segments = []
         while reader.remaining >= 4:
@@ -180,6 +188,7 @@ class QRSegment:
     @classmethod
     def read(cls, reader: BitReader, mode: QRMode, version: int) -> QRSegment:
         """Reads one segment whose mode indicator has been read."""
+        cls.check_version(version)
         count = reader.read(cls.count_bits(mode, version)) if mode in cls.COUNT_BITS else 0
         out = bytearray()
         number = 0

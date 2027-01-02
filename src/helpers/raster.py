@@ -1,7 +1,7 @@
 import struct
 import zlib
 from itertools import accumulate
-from typing import Callable, ClassVar, Dict, List, Optional, Sequence, Tuple
+from typing import Callable, ClassVar, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from .luma import Luma
 
@@ -80,9 +80,10 @@ class Raster:
         if png[:8] != cls.PNG_SIGNATURE:
             raise ValueError("not a PNG image")
         chunks = cls.png_chunks(png)
-        if not chunks or chunks[0][0] != b"IHDR" or len(chunks[0][1]) != 13:
+        name, header = next(chunks)
+        if name != b"IHDR" or len(header) != 13:
             raise ValueError("invalid PNG image")
-        width, height, depth, kind, compression, filtering, interlace = struct.unpack(">IIBBBBB", chunks[0][1])
+        width, height, depth, kind, compression, filtering, interlace = struct.unpack(">IIBBBBB", header)
         if (width < 1 or height < 1 or depth not in cls.PNG_DEPTHS.get(kind, ())
                 or compression != 0 or filtering != 0 or interlace not in (0, 1)):
             raise ValueError("invalid PNG image")
@@ -93,7 +94,7 @@ class Raster:
         compressed = bytearray()
         seen = {b"IHDR"}
         previous_name = b"IHDR"
-        for name, data in chunks[1:]:
+        for name, data in chunks:
             repeated = name in (b"IHDR", b"PLTE", b"tRNS") and name in seen
             late = name in (b"PLTE", b"tRNS") and b"IDAT" in seen
             split = name == b"IDAT" and name in seen and previous_name != name
@@ -111,7 +112,10 @@ class Raster:
                 transparency = data
             elif name == b"IDAT":
                 compressed += data
-            elif name[0:1].isupper() and name not in (b"IHDR", b"IEND"):
+            elif name == b"IEND":
+                if data:
+                    raise ValueError("invalid PNG image")
+            elif name[0:1].isupper():
                 raise ValueError("invalid PNG image")
         if kind == 3 and not palette:
             raise ValueError("invalid PNG image")
@@ -153,8 +157,10 @@ class Raster:
         return cls(width, height, bytes(out))
 
     @classmethod
-    def png_chunks(cls, png: bytes) -> List[Tuple[bytes, bytes]]:
-        chunks = []
+    def png_chunks(cls, png: bytes) -> Iterator[Tuple[bytes, bytes]]:
+        """The name and the data of each chunk up to IEND. Not all at once, as a
+        file can have millions of them that mean nothing. Raises ValueError as
+        soon as one is damaged."""
         position = 8
         while True:
             if position + 12 > len(png):
@@ -167,10 +173,10 @@ class Raster:
             data = png[position + 8:end - 4]
             if struct.unpack_from(">I", png, end - 4)[0] != zlib.crc32(name + data):
                 raise ValueError("invalid PNG image")
-            chunks.append((name, data))
+            yield name, data
             position = end
             if name == b"IEND":
-                return chunks
+                return
 
     @staticmethod
     def png_unfilter(kind: int, row: bytearray, previous: bytes, unit: int) -> bytes:

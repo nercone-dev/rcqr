@@ -5,7 +5,13 @@ import os
 import stat
 import sys
 from abc import ABC, abstractmethod
-from typing import BinaryIO, ClassVar, Dict, Iterator, List, Optional, Sequence, Tuple, Type
+from typing import BinaryIO, ClassVar, Dict, Iterator, List, Optional, Sequence, TextIO, Tuple, Type
+
+try:
+    import fcntl
+except ImportError:
+    # Windows has none.
+    fcntl = None  # type: ignore[assignment]
 
 from .helpers import QRCode, QRErrorCorrection, Raster
 from .helpers.raster import RGB
@@ -240,17 +246,33 @@ class CLI:
     def report(message: str) -> None:
         """Prints a message to standard error, or nowhere if that is closed.
 
-        print would write to standard output then, into the image.
+        print would write to standard output then, into the image. That nobody
+        reads the messages is no reason to do anything else than without them.
         """
-        if sys.stderr is not None:
-            print(f"rcqr: {message}", file=sys.stderr)
+        if sys.stderr is None:
+            return
+        try:
+            # Up to Python 3.8, it would only be written at exit.
+            print(f"rcqr: {message}", file=sys.stderr, flush=True)
+        except OSError:
+            CLI.silence(sys.stderr)
+
+    @staticmethod
+    def silence(stream: TextIO) -> None:
+        """Sends the rest of the output to a stream nowhere, so that the flush at
+        exit does not fail again. The Python documentation (signal module, "Note
+        on SIGPIPE") advises so."""
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, stream.fileno())
+        os.close(devnull)
 
     @staticmethod
     def write_file(name: str, data: bytes) -> None:
         """Writes a file, or replaces it as a whole, so that the old one is left as it was if that fails.
 
         It is only overwritten in place in a folder without write permission,
-        or if the new one could not belong to the same owner and group.
+        or if the new one could not get the owner, group and permissions of the
+        old one.
         """
         # Without its last separator, this would be the name of a file.
         if name.endswith((os.sep, os.altsep or os.sep)):
@@ -267,8 +289,9 @@ class CLI:
             # Opened without a change, to see whether it may be written.
             os.close(os.open(name, os.O_WRONLY))
             old = status
-        # The file that a symbolic link leads to is replaced, not the link.
-        target = os.path.realpath(name)
+        # The file that a symbolic link leads to is replaced, not the link. Any
+        # other new file is made where the system says that it is.
+        target = os.path.realpath(name) if old is not None or os.path.islink(name) else name
         try:
             temporary, output = CLI.temporary_file(os.path.dirname(target), old is not None)
         except (PermissionError, FileNotFoundError):
@@ -283,31 +306,60 @@ class CLI:
                 if same:
                     output.write(data)
                     output.flush()
-                    os.fsync(output.fileno())
+                    CLI.sync(output.fileno())
             if same:
                 os.replace(temporary, target)
-                return
         except BaseException:
             os.remove(temporary)
             raise
+        if same:
+            CLI.sync_folder(os.path.dirname(target))
+            return
         os.remove(temporary)
         CLI.overwrite_file(name, data)
+
+    @staticmethod
+    def sync(file: int) -> None:
+        """Waits until a file is on the disk."""
+        if fcntl is not None and hasattr(fcntl, "F_FULLFSYNC"):
+            # On macOS, fsync leaves it in the memory of the disk.
+            try:
+                fcntl.fcntl(file, fcntl.F_FULLFSYNC)
+                return
+            except OSError:
+                # Not every file system can.
+                pass
+        os.fsync(file)
+
+    @staticmethod
+    def sync_folder(folder: str) -> None:
+        """The same for the names in a folder, as far as the system can. The file is complete without it."""
+        try:
+            descriptor = os.open(folder or os.curdir, os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            CLI.sync(descriptor)
+        except OSError:
+            pass
+        finally:
+            os.close(descriptor)
 
     @staticmethod
     def take_over(name: str, file: BinaryIO, old: os.stat_result) -> bool:
         """Gives a new file the owner, the group and the permissions of an old
         one; False if that is not possible."""
         mode = stat.S_IMODE(old.st_mode)
-        if not hasattr(os, "fchown"):
-            os.chmod(name, mode)
-            return True
-        new = os.fstat(file.fileno())
-        if (new.st_uid, new.st_gid) != (old.st_uid, old.st_gid):
-            try:
+        try:
+            if not hasattr(os, "fchown"):
+                os.chmod(name, mode)
+                return True
+            new = os.fstat(file.fileno())
+            if (new.st_uid, new.st_gid) != (old.st_uid, old.st_gid):
                 os.fchown(file.fileno(), old.st_uid, old.st_gid)
-            except OSError:
-                return False
-        os.fchmod(file.fileno(), mode)
+            os.fchmod(file.fileno(), mode)
+        except OSError:
+            return False
         return True
 
     @staticmethod
@@ -337,6 +389,8 @@ class CLI:
     def check_generate(args: argparse.Namespace, options: Dict[int, List[argparse.Action]]) -> Optional[str]:
         """Returns why the generate options do not fit together, or None if they do."""
         version = CLI.version(args.spec)
+        if args.output == "":
+            return "-o/--output needs the name of a file"
         if args.module_size is not None and CLI.format_of(args) != "png":
             return "-m/--module-size is only for png images"
         for number, actions in options.items():
@@ -371,7 +425,7 @@ class CLI:
         try:
             CLI.write_file(args.output, image)
         except OSError:
-            raise ValueError(f"{args.output}: cannot write the file") from None
+            raise ValueError(f"{CLI.printable(args.output)}: cannot write the file") from None
         return 0
 
     @staticmethod
@@ -385,10 +439,10 @@ class CLI:
                     with open(name, "rb") as file:
                         raster = CLI.read_raster(file)
             except OSError:
-                CLI.report(f"{name}: cannot read the file")
+                CLI.report(f"{CLI.printable(name)}: cannot read the file")
                 yield name, None
             except ValueError as e:
-                CLI.report(f"{name}: {e}")
+                CLI.report(f"{CLI.printable(name)}: {e}")
                 yield name, None
             else:
                 yield name, raster
@@ -420,14 +474,14 @@ class CLI:
             try:
                 readings = version.readings(raster, args.all)
             except ValueError as e:
-                CLI.report(f"{name}: {e}")
+                CLI.report(f"{CLI.printable(name)}: {e}")
                 status = 1
                 continue
             for reading in readings:
                 try:
                     text = reading.text
                 except ValueError as e:
-                    CLI.report(f"{name}: {e}")
+                    CLI.report(f"{CLI.printable(name)}: {e}")
                     status = 1
                     continue
                 CLI.write(text.encode("utf-8") + b"\n")
@@ -446,7 +500,7 @@ class CLI:
             try:
                 readings = version.readings(raster, args.all)
             except ValueError as e:
-                CLI.report(f"{name}: {e}")
+                CLI.report(f"{CLI.printable(name)}: {e}")
                 status = 1
                 continue
             for index, reading in enumerate(readings):
@@ -460,11 +514,21 @@ class CLI:
     @staticmethod
     def main(argv: Optional[Sequence[str]] = None) -> None:
         parser, options = CLI.parser()
-        args = parser.parse_args(argv)
-        if args.run is CLI.generate:
-            problem = CLI.check_generate(args, options)
-            if problem is not None:
-                args.command_parser.error(problem)
+        try:
+            args = parser.parse_args(argv)
+            if args.run is CLI.generate:
+                problem = CLI.check_generate(args, options)
+                if problem is not None:
+                    args.command_parser.error(problem)
+        except SystemExit:
+            # After the help or a usage error, whose reader may not have wanted all of it.
+            for stream in (sys.stdout, sys.stderr):
+                try:
+                    if stream is not None:
+                        stream.flush()
+                except OSError:
+                    CLI.silence(stream)
+            raise
         try:
             code = args.run(args)
             # Flushed here, so that a closed pipe is seen here and not at exit.
@@ -474,18 +538,11 @@ class CLI:
             CLI.report(str(e))
             code = 1
         except OSError as e:
-            # As the Python documentation (signal module, "Note on SIGPIPE")
-            # advises: send the rest of the output nowhere, so that the flush
-            # at exit does not fail again. Either stream may be the closed one.
-            devnull = os.open(os.devnull, os.O_WRONLY)
             if sys.stdout is not None:
-                os.dup2(devnull, sys.stdout.fileno())
-            if isinstance(e, BrokenPipeError):
-                if sys.stderr is not None:
-                    os.dup2(devnull, sys.stderr.fileno())
-            else:
+                CLI.silence(sys.stdout)
+            # The reader of a closed pipe does not want more, but any other failure is news.
+            if not isinstance(e, BrokenPipeError):
                 CLI.report("cannot write the output")
-            os.close(devnull)
             code = 1
         sys.exit(code)
 

@@ -124,6 +124,29 @@ def test_messages_stay_out_of_the_image() -> None:
     result = subprocess.run(["sh", "-c", f'exec "{sys.executable}" -m rcqr g a -p vivid 2>&-'], stdout=subprocess.PIPE)
     assert result.returncode == 0 and result.stdout.decode() == RCQR1.from_text("a", RCQR1Palette.VIVID).to_svg()
 
+@pytest.mark.skipif(os.name != "posix", reason="needs POSIX pipes")
+def test_unread_messages_change_nothing(tmp_path: Path) -> None:
+    path = tmp_path / "a.svg"
+    for args, expected in ((["g", "a", "-p", "vivid", "-o", str(path)], 0), (["r", "missing"], 1), (["--help"], 0),
+                           (["bogus"], 2), (["g", "a", "-o", ""], 2)):
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            result = subprocess.run([sys.executable, "-m", "rcqr"] + args, stdout=writer, stderr=writer)
+        finally:
+            os.close(writer)
+        assert result.returncode == expected, args
+    assert path.read_text() == RCQR1.from_text("a", RCQR1Palette.VIVID).to_svg()
+
+def test_new_files_are_made_where_the_name_says(tmp_path: Path) -> None:
+    for name in ("new/.", "missing/../a.svg"):
+        assert rcqr(["g", "a", "-o", f"{tmp_path}/{name}"])[0] == 1
+    assert rcqr(["g", "a", "-o", ""])[0] == 2
+    assert os.listdir(tmp_path) == []
+
+def test_messages_escape_names() -> None:
+    assert rcqr(["r", "no\x1b[31m\nfile"]) == (1, b"", "rcqr: no\\x1b[31m\\x0afile: cannot read the file\n")
+
 def test_all_symbols_in_one_file() -> None:
     image = RCQR1.from_text("again").to_raster(4, 4)
     pair = Raster(image.width, 2 * image.height, image.data * 2).to_png()

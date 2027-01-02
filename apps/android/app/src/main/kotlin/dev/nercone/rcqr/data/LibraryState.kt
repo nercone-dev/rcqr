@@ -10,7 +10,7 @@ sealed interface LibraryState {
 
     /**
      * @property damaged what the file became if it meant nothing, so that the library
-     *   is a new one. Known until the person was told.
+     *   is a new one. Known until the person was told, also if the application ends before.
      */
     data class Loaded(val contents: LibraryContents, val damaged: File? = null) : LibraryState
 

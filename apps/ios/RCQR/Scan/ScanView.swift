@@ -42,6 +42,8 @@ struct ScanView: View {
         }
         .onChange(of: isRunning, initial: true) { isRunning ? scanner.start() : scanner.stop() }
         .onChange(of: requests) {
+            // It would take the place of what is shown now.
+            scanner.cancelReading()
             scanner.found = nil
             scanner.problem = nil
             (isChoosingPhoto, isChoosingFile) = (false, false)
@@ -66,8 +68,8 @@ struct ScanView: View {
             guard let photo else { return }
             self.photo = nil
             scanner.read {
-                guard let data = try await photo.loadTransferable(type: Data.self) else { throw RCQRError.image }
-                return data
+                guard let file = try await photo.loadTransferable(type: PhotoFile.self) else { throw RCQRError.image }
+                return file.data
             }
         }
         .fileImporter(isPresented: $isChoosingFile, allowedContentTypes: [.image]) { result in
@@ -118,8 +120,7 @@ struct ScanView: View {
             explanation("The camera cannot be used", "This device has no camera that can be used. You can choose an image instead.")
         } else if case .trouble(let trouble) = scanner.state, permission == .authorized {
             explanation("The camera cannot be used", trouble.text) {
-                // It comes back by itself when the other app is closed.
-                if trouble != .inUse {
+                if !trouble.endsByItself {
                     Button("Try again") { scanner.start() }.prominentAction()
                 }
             }

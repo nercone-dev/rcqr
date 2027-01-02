@@ -20,6 +20,19 @@ final class Library {
         var version: Int = Self.currentVersion
         var codes: [SavedCode] = []
         var palettes: [CustomPalette] = []
+
+        /// With new IDs for what has that of something before it. Deleting one would delete both.
+        func withUniqueIDs() -> Contents {
+            var contents = self
+            var known: Set<UUID> = []
+            for index in contents.codes.indices where !known.insert(contents.codes[index].id).inserted {
+                contents.codes[index].id = UUID()
+            }
+            for index in contents.palettes.indices where !known.insert(contents.palettes[index].id).inserted {
+                contents.palettes[index].id = UUID()
+            }
+            return contents
+        }
     }
 
     nonisolated private struct Header: Decodable {
@@ -34,8 +47,8 @@ final class Library {
     private let file: URL
     /// Why nothing can be saved, if that is so.
     private(set) var failure: Failure?
-    /// Where a damaged file was put, until the user was told.
-    var damaged: URL?
+    /// Where a damaged file was put, until the user was told, also if the application ends before.
+    private(set) var damaged: URL?
 
     /// The codes, the newest first.
     var codes: [SavedCode] { contents.codes }
@@ -51,7 +64,31 @@ final class Library {
         if failure == .unreadable { load() }
     }
 
+    /// The user knows about the damaged file. If there is another one, it is next.
+    func forgetDamage() {
+        guard let damaged else { return }
+        // If that fails, it is told again the next time.
+        self.damaged = (try? Data().write(to: Self.mark(damaged))) == nil ? nil : untold()
+    }
+
+    /// The latest damaged file that the user was not told about.
+    private func untold() -> URL? {
+        let folder = file.deletingLastPathComponent()
+        let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        return files.filter { $0.lastPathComponent.hasPrefix("library-") && $0.pathExtension == "json" }
+            .filter { !FileManager.default.fileExists(atPath: Self.mark($0).path) }
+            .max { $0.lastPathComponent < $1.lastPathComponent }
+    }
+
+    /// The file beside a damaged one that says that the user was told about it.
+    private static func mark(_ damaged: URL) -> URL { damaged.appendingPathExtension("told") }
+
     private func load() {
+        read()
+        damaged = untold()
+    }
+
+    private func read() {
         failure = nil
         let data: Data
         do {
@@ -71,22 +108,25 @@ final class Library {
             guard version == Contents.currentVersion else {
                 throw DecodingError.dataCorrupted(.init(codingPath: [], debugDescription: "unknown version"))
             }
-            contents = try JSONDecoder().decode(Contents.self, from: data)
+            contents = try JSONDecoder().decode(Contents.self, from: data).withUniqueIDs()
         } catch {
             // What is damaged may still be worth something to the user.
             let name = "library-\(Int(Date.now.timeIntervalSince1970)).json"
             let kept = file.deletingLastPathComponent().appending(path: name)
             do {
                 try FileManager.default.moveItem(at: file, to: kept)
-                damaged = kept
             } catch {
                 failure = .unreadable
             }
         }
     }
 
+    /// Puts a code in front. The same code is not kept twice.
     func save(_ draft: Draft) throws {
-        try change { $0.codes.insert(SavedCode(draft: draft), at: 0) }
+        try change { contents in
+            contents.codes.removeAll { $0.draft == draft }
+            contents.codes.insert(SavedCode(draft: draft), at: 0)
+        }
     }
 
     func contains(_ draft: Draft) -> Bool {

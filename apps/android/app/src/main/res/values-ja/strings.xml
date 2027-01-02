@@ -104,7 +104,7 @@
     <string name="result_binary">対応していない文字コードのため、テキストとして読めません。内容のバイト列:</string>
     <string name="result_empty">このコードは空です。</string>
     <string name="result_open">リンクを開く</string>
-    <string name="result_opens">ブラウザで%1$sのページを開きます</string>
+    <string name="result_opens">%1$sのページを開きます</string>
     <string name="result_no_browser">このリンクを開けるアプリがありません。</string>
     <string name="result_use">作成で使う</string>
     <string name="saved_empty_title">保存したコードはありません</string>

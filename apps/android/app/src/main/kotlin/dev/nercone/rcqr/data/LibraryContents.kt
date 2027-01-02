@@ -1,6 +1,7 @@
 package dev.nercone.rcqr.data
 
 import dev.nercone.rcqr.core.SymbolContent
+import java.util.UUID
 import kotlinx.serialization.EncodeDefault
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.Serializable
@@ -29,6 +30,27 @@ data class LibraryContents(
         val place: Int = palettes.indexOfFirst { it.id == palette.id }
         if (place < 0) return copy(palettes = palettes + palette)
         return copy(palettes = palettes.mapIndexed { i, old -> if (i == place) palette else old })
+    }
+
+    fun withoutCode(id: String): LibraryContents = copy(codes = codes.filterNot { it.id == id })
+
+    fun withoutPalette(id: String): LibraryContents = copy(palettes = palettes.filterNot { it.id == id })
+
+    /** With a code that was deleted where it was, unless it has come back meanwhile. */
+    fun withCodeAgain(place: Int, code: SavedCode): LibraryContents =
+        if (codes.any { it.id == code.id || it.isFor(code.content) }) this else copy(codes = codes.withAt(place, code))
+
+    /** With a palette that was deleted where it was, unless it has come back meanwhile. */
+    fun withPaletteAgain(place: Int, palette: SavedPalette): LibraryContents =
+        if (palettes.any { it.id == palette.id }) this else copy(palettes = palettes.withAt(place, palette))
+
+    /** With new IDs for what has that of something before it. Lists cannot show two with the same. */
+    fun withUniqueIDs(): LibraryContents {
+        val known: MutableSet<String> = mutableSetOf()
+        return copy(
+            codes = codes.map { if (known.add(it.id)) it else it.copy(id = UUID.randomUUID().toString()) },
+            palettes = palettes.map { if (known.add(it.id)) it else it.copy(id = UUID.randomUUID().toString()) },
+        )
     }
 
     companion object {
