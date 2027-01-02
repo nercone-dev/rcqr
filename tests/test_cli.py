@@ -129,13 +129,15 @@ def test_unread_messages_change_nothing(tmp_path: Path) -> None:
     path = tmp_path / "a.svg"
     for args, expected in ((["g", "a", "-p", "vivid", "-o", str(path)], 0), (["r", "missing"], 1), (["--help"], 0),
                            (["bogus"], 2), (["g", "a", "-o", ""], 2)):
-        reader, writer = os.pipe()
-        os.close(reader)
-        try:
-            result = subprocess.run([sys.executable, "-m", "rcqr"] + args, stdout=writer, stderr=writer)
-        finally:
-            os.close(writer)
-        assert result.returncode == expected, args
+        # Without buffers, each write fails at once, and otherwise some only at exit.
+        for options in ([], ["-u"]):
+            reader, writer = os.pipe()
+            os.close(reader)
+            try:
+                result = subprocess.run([sys.executable, *options, "-m", "rcqr"] + args, stdout=writer, stderr=writer)
+            finally:
+                os.close(writer)
+            assert result.returncode == expected, (options, args)
     assert path.read_text() == RCQR1.from_text("a", RCQR1Palette.VIVID).to_svg()
 
 def test_new_files_are_made_where_the_name_says(tmp_path: Path) -> None:

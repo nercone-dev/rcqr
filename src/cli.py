@@ -5,7 +5,7 @@ import os
 import stat
 import sys
 from abc import ABC, abstractmethod
-from typing import BinaryIO, ClassVar, Dict, Iterator, List, Optional, Sequence, TextIO, Tuple, Type
+from typing import IO, BinaryIO, ClassVar, Dict, Iterator, List, NoReturn, Optional, Sequence, Tuple, Type
 
 try:
     import fcntl
@@ -16,6 +16,26 @@ except ImportError:
 from .helpers import QRCode, QRErrorCorrection, Raster
 from .helpers.raster import RGB
 from .versions import RCQR1, RCQR1Palette, RCQR1Reading, RCQRReading
+
+class CLIParser(argparse.ArgumentParser):
+    """A parser whose exit status does not depend on whether anybody reads what it prints.
+
+    Python 3.9 and 3.10 raise the failure of writing it, and later versions
+    ignore it. Subcommands get parsers of the same class.
+    """
+
+    def error(self, message: str) -> NoReturn:
+        try:
+            super().error(message)
+        except OSError:
+            CLI.silence(sys.stderr)
+            sys.exit(2)
+
+    def print_help(self, file: Optional[IO[str]] = None) -> None:
+        try:
+            super().print_help(file)
+        except OSError:
+            CLI.silence(sys.stdout if file is None else file)
 
 class CLIVersion(ABC):
     """What the command line needs from one RCQR version.
@@ -197,7 +217,7 @@ class CLI:
     @staticmethod
     def parser() -> Tuple[argparse.ArgumentParser, Dict[int, List[argparse.Action]]]:
         """Returns the parser and, for each version, the generate options it added."""
-        parser = argparse.ArgumentParser(prog="rcqr", description="Generate and read RCQRs (QR codes with colored layers).")
+        parser = CLIParser(prog="rcqr", description="Generate and read RCQRs (QR codes with colored layers).")
         sub = parser.add_subparsers(dest="command", metavar="COMMAND")
         sub.required = True
 
@@ -258,7 +278,7 @@ class CLI:
             CLI.silence(sys.stderr)
 
     @staticmethod
-    def silence(stream: TextIO) -> None:
+    def silence(stream: IO[str]) -> None:
         """Sends the rest of the output to a stream nowhere, so that the flush at
         exit does not fail again. The Python documentation (signal module, "Note
         on SIGPIPE") advises so."""
